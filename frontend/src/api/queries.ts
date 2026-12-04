@@ -85,6 +85,32 @@ export const levelsQuery = (id: string, table: string | null, version: string | 
 export const useObsLevels = (id: string, table: string | null, version: string | undefined, enabled = true) =>
   useQuery(levelsQuery(id, table, version, enabled));
 
+/** Marker gene results of a table (issue #4), once per dataset version. */
+export const useMarkerSets = (id: string, table: string | null, version: string | undefined, enabled = true) =>
+  useQuery({
+    queryKey: ['markers', id, version, table],
+    queryFn: () => datasets.markers(id, table),
+    enabled: enabled && !!version,
+    staleTime: Infinity,
+    retry: false,
+  });
+
+/** The top marker genes of one group. */
+export const useMarkerList = (
+  id: string,
+  table: string | null,
+  version: string | undefined,
+  result: number | null,
+  group: string | null,
+) =>
+  useQuery({
+    queryKey: ['marker-list', id, version, table, result, group],
+    queryFn: () => datasets.markerList(id, table, result!, group!),
+    enabled: !!version && result !== null && group !== null,
+    staleTime: Infinity,
+    retry: false,
+  });
+
 export const useEmbedding = (
   id: string,
   table: string | null,

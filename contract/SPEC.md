@@ -1,12 +1,13 @@
-# Canopy data contract, version 0.2 (approved 2026-10-10)
+# Canopy data contract, version 0.3 (draft 2026-12-04, awaiting approval; 0.2 approved 2026-10-10)
 
 The data contract defines **Canopy stores**: the converted form of a dataset that the Canopy server and
 browser read at full speed. It also states what the **direct preview** may read from original
 files. The machine-readable part is `schema/manifest.schema.json` (generated from
 `backend/canopy/contract/models.py`); `canopy validate <store>` checks a store against both.
 
-Status: **v0.2 approved** (2026-10-10, option A), replacing v0.1 before any converter wrote
-stores. The v0.1 review decisions (§11) are unchanged. What changed and why:
+Status: **v0.3 draft** (2026-12-04): adds marker genes (§4.7, issue #4), marked **[v0.3]**;
+nothing else changes, and 0.2 stores stay valid. **v0.2 approved** (2026-10-10, option A),
+replacing v0.1 before any converter wrote stores. The v0.1 review decisions (§11) are unchanged. What changed and why:
 `history/v0.1-to-v0.2-comparison.md`; every change is marked **[v0.2]** below.
 
 ---
@@ -45,7 +46,8 @@ stores. The v0.1 review decisions (§11) are unchanged. What changed and why:
   manifest.json                    the manifest (§3); written last, atomically
   zarr.json                        root zarr group (attributes: {"canopy": {"contract_version": …}})
   tables/<table>/                  AnnData-zarr (§4)
-  tables/<table>/uns/canopy/          per-table extras: gene statistics, downsampling (§4.4–4.5)
+  tables/<table>/uns/canopy/          per-table extras: gene statistics, downsampling, marker
+                                   genes (§4.4–4.5, §4.7)
   images/<image>/                  OME-NGFF 0.5 multiscale image (§5)
   labels/<labels>/                 OME-NGFF 0.5 multiscale labels (§6)
   aux/labels/<labels>/             label → table-row lookup (§6)
@@ -62,7 +64,8 @@ stores. The v0.1 review decisions (§11) are unchanged. What changed and why:
   passes. A folder without `manifest.json` is incomplete and is ignored.
 - **Consolidated metadata** is written for each table group (anndata reads through it) and for
   the store root, *after* all arrays are written. Stale consolidated metadata hides arrays from
-  anndata and is a validation error.
+  anndata and is a validation error. **[v0.3]** One exception: marker genes added by the server
+  to a store converted before 0.3 (§4.7) are not in its consolidated metadata.
 - Element names are the source's names (SpatialData element names; `table` for a plain AnnData
   file). Names are restricted to `[A-Za-z0-9._-]`; other characters are replaced by `_` and the
   original name is kept in the manifest (`source_name`). **[v0.2]** Each element's `path` is
@@ -133,7 +136,8 @@ A gene query reads `indptr[j:j+2]`, then one contiguous range of `data`/`indices
   are plotted (default: the first two).
 - `uns`: only `<column>_colors` entries are copied, validated as CSS colour strings
   (`#rrggbb`, `#rrggbbaa` or a named colour converted to hex). A colour list whose length does not
-  match its column's categories is dropped with a warning.
+  match its column's categories is dropped with a warning. **[v0.3]** Marker gene results are
+  converted into `uns/canopy/markers` (§4.7).
 
 ### 4.4 Gene statistics (`uns/canopy/gene_stats`)
 
@@ -158,6 +162,27 @@ rows the table annotates), **[v0.2]** `section_keys`: obs columns (categorical) 
 sections or samples, coarse to fine (e.g. `["embryo", "position", "z"]`). They come from a
 converter option; a SpatialData table that annotates several regions gets its `region_key`
 automatically. The browser offers them for faceting (one panel per section) and filtering.
+
+### 4.7 Marker genes (`uns/canopy/markers`) [v0.3]
+
+Results of scanpy's `rank_genes_groups` found in the source table's `uns`: every entry with
+`names` (one field per group, genes best first) and `params.groupby`, whatever its key. Only
+the anndata ≥ 0.8 layouts are read (older files: none, owner).
+
+- `markers` is an anndata dict group with attribute `canopy.markers` = the number of results;
+  **0 means the source has none** (so the server does not look again). Results are dict groups
+  `0`, `1`, … (at most 16, in the order of their keys), attribute `canopy`: `key` (the uns key),
+  `groupby`, `method`, `reference`, `groups` (list), `fields` (the arrays present), `skipped`
+  (per group: top genes that are not in the table's var, e.g. computed on `raw`).
+- `genes`: int32, groups × 100: the positions in the table's var of each group's first 100
+  genes that are in the var, best first; -1 after the last. Genes not in the var are left out.
+- `scores`, `logfoldchanges`, `pvals_adj`, `pvals`, `pts`, `pts_rest` (those in the source):
+  float32 with the shape of `genes`, the value of the gene at the same place; NaN where missing.
+- A conversion writes the group before consolidating. For a store converted before 0.3 the
+  server adds it once, read from the source file: built in a hidden folder beside it
+  (`.markers-tmp-<random>`), then renamed into place, and not added to the consolidated metadata
+  (rewriting that while the store is served could expose a half-written file); readers open it
+  without consolidated metadata.
 
 ## 5. Images (OME-NGFF 0.5)
 
@@ -336,7 +361,9 @@ manifest schema, the validator checks every rule above that can be checked, incl
   and for the root.
 - **Tables:** X is CSC with sorted, unique row indices per gene (checked chunk by chunk);
   `indptr` runs 0…nnz; obs columns match the manifest's categorical / numeric lists;
-  `var_names_column` and `section_keys` exist; `region` elements exist; colour list lengths.
+  `var_names_column` and `section_keys` exist; `region` elements exist; colour list lengths;
+  **[v0.3]** `uns/canopy/markers` present (from 0.3), its results' attributes, `genes` int32 with
+  one row per group and positions inside the var, fields float32 of the same shape.
 - **Images / labels:** pyramid level shapes; channel windows within the dtype range; labels below
   2³²; lookup length `max_label + 1`; NGFF `image-label` metadata.
 - **Shapes:** rings closed and counter-clockwise; `starts` non-decreasing, ending at V; block boxes

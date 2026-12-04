@@ -40,6 +40,7 @@ import { event } from '../telemetry/telemetry';
 import { Conversion } from '../ui/Conversion';
 import { ColourInput, Field, Help, type OptionGroup, Select } from '../ui/controls';
 import { GeneSearch } from '../ui/GeneSearch';
+import { MarkerFields } from './markers';
 import { unionColumns, useGroupGenes, useGroupMetas } from './groupMeta';
 import { groupScheme, type LinkedEntry, useLinked } from './linked';
 import type { ViewOutput } from './registry';
@@ -597,6 +598,18 @@ export function ColourFields({ spec }: { spec: ViewSpec<ColourParams> }) {
             groups={[{ label: 'matrices', options: readable.map((x) => ({ value: x.name, label: x.name, hint: x.dtype })) }]}
           />
         </Field>
+      )}
+      {!spec.group && readable.length > 0 && (
+        // marker genes saved with the dataset (issue #4; not in linked views, owner)
+        <MarkerFields
+          key={spec.id}
+          viewId={spec.id}
+          datasetId={spec.datasetId}
+          table={spec.table}
+          version={m.version}
+          current={geneChoice?.name ?? null}
+          onPick={pickGene}
+        />
       )}
       {(colorColumn?.kind === 'numeric' || geneChoice) && (
         <label className="check" data-testid="sort-by-value">

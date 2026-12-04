@@ -512,3 +512,27 @@ button.ghost.danger { color: var(--danger); border-color: var(--danger); }
 .drop-target.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .drop-target.self { background: color-mix(in srgb, var(--surface) 50%, transparent); }
 .columns-choice { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-muted); }
+
+/* Marker genes (issue #4): a compact ranked list in the view settings; a row colours the view */
+.markers { display: flex; flex-direction: column; gap: var(--space-1); }
+.note-warn { margin: 0; color: var(--warning); }
+.marker-head { display: flex; justify-content: space-between; margin: var(--space-1) 0 0; padding: 0 4px 0 26px; font-size: var(--text-xs); }
+.marker-list { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.marker-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: baseline;
+  width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+.marker-row:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.marker-row.on { background: color-mix(in srgb, var(--accent) 20%, transparent); font-weight: 600; }
+.marker-rank { color: var(--text-muted); font-size: var(--text-xs); text-align: right; font-variant-numeric: tabular-nums; }
+.marker-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.marker-stats { display: flex; gap: 8px; color: var(--text-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }

@@ -528,3 +528,12 @@ Resume rule: read this file, then continue with the first unchecked step.
     group legend; colour share measured in the left half). `browse.spec` "hiding a category…"
     had failed since 7200316 (Erythroid's share 0.1 % after the category-order change, under the
     0.2 % threshold): it now uses Gut. All 40 e2e tests pass.
+- 2026-12-04 Issue #4 done (ADR 0016; contract 0.3 draft, SPEC §4.7, awaiting sign-off):
+  `canopy.data.markers` reads scanpy `rank_genes_groups` results (any uns key with `names` +
+  `params.groupby`; first 100 rows of each rec-array; pts frames; genes placed in the served
+  var, others skipped and counted); `/markers` and `/markers/{k}?group=` (column and group
+  checks); conversions write `uns/canopy/markers` (empty when none); stores converted before get
+  it once from the source (hidden folder + rename, per-store lock, outside the consolidated
+  metadata; validator exception). Pre-0.8 layouts: not offered. Browser: Markers section in the
+  colour settings (not in linked views), 50 genes, click colours. Demo data: three results.
+  Tests: 9 backend, 2 unit, 2 e2e.

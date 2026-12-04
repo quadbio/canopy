@@ -1,5 +1,14 @@
 # Data contract changelog
 
+## 0.3.0 (draft 2026-12-04, awaiting approval)
+
+Issue #4 (marker genes; owner's decisions of 2026-12-04).
+- Tables: `uns/canopy/markers` (§4.7): scanpy `rank_genes_groups` results, the first 100 genes
+  per group that are in the var (as var positions) with their statistics; an empty group when
+  the source has none. Required from 0.3.
+- Stores converted before 0.3 get the group once from the server, outside their consolidated
+  metadata (the validator accepts that exception).
+
 ## 0.2.0 (approved 2026-10-10)
 
 From the cold code review (comparison: `history/v0.1-to-v0.2-comparison.md`).

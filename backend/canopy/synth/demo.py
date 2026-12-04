@@ -4,7 +4,9 @@ Unlike the generic generator (random values per matrix), the matrices here belon
 a scanpy-processed file: `layers["counts"]` holds integer counts and `X` holds
 log1p(counts / total × 10 000). Cell types have marker genes, so colouring by a gene shows a
 population. It also has a column with more categories than the default palette (`sample`, no
-colours saved) and a boolean column.
+colours saved) and a boolean column. Marker genes per cell type are stored as scanpy's
+`rank_genes_groups` would (rec-arrays, `pts`), with a result whose column no longer exists and a
+group that is no longer a category, as in files edited after the analysis (issue #4).
 """
 
 from __future__ import annotations
@@ -102,6 +104,69 @@ def write_demo(out: Path, n_obs: int = 8_000, n_vars: int = 600, seed: int = 0) 
             ]
         },
     )
+    adata.uns["rank_genes_groups"] = _rank_genes_groups(x, cell_type, gene_names, "cell_type")
+    # an older result: its column was renamed since, and it has a group dropped later
+    old = _rank_genes_groups(x, cell_type % 4, gene_names, "leiden_old", [f"{i}" for i in range(4)])
+    adata.uns["rank_genes_groups_leiden_old"] = old
+    # before doublets were removed: a group that is no longer a category of cell_type
+    qc = _rank_genes_groups(x, cell_type % 4, gene_names, "cell_type", [*CELL_TYPES[:3], "Doublet"])
+    adata.uns["rank_genes_groups_before_qc"] = qc
     out.parent.mkdir(parents=True, exist_ok=True)
     adata.write_h5ad(out)
     return out
+
+
+def _rec(d: dict[str, np.ndarray]) -> np.recarray:
+    """Per-group columns as a rec-array, as scanpy stores them."""
+    return np.rec.fromarrays(list(d.values()), names=list(d.keys()))
+
+
+def _rank_genes_groups(
+    x: sp.csr_matrix,
+    codes: np.ndarray,
+    gene_names: list[str],
+    groupby: str,
+    groups: list[str] | None = None,
+    n_genes: int = 100,
+) -> dict[str, object]:
+    """A `rank_genes_groups` result as scanpy stores it (t-test against the rest): rec-arrays of
+    names, scores, log fold changes and p-values (`n_genes` per group, best first), `pts`.
+    The first group's best gene is one that is not in the matrix (as with `use_raw`)."""
+    from scipy import stats
+
+    groups = groups or CELL_TYPES
+    dense = x.toarray()
+    names, scores, lfc, pvals = {}, {}, {}, {}
+    pts = {}
+    for g, group in enumerate(groups):
+        inside, rest = dense[codes == g], dense[codes != g]
+        t, p = stats.ttest_ind(inside, rest, equal_var=False)
+        t = np.nan_to_num(t, nan=0.0)
+        order = np.argsort(-t)[:n_genes]
+        top = [gene_names[i] for i in order]
+        if g == 0:
+            top = ["RawOnlyGene1", *top[:-1]]
+            order = np.r_[order[0], order[:-1]]
+        names[group] = np.array(top, dtype=object)
+        scores[group] = t[order].astype(np.float32)
+        mean_in, mean_out = np.expm1(inside).mean(0), np.expm1(rest).mean(0)
+        lfc[group] = np.log2((mean_in[order] + 1e-9) / (mean_out[order] + 1e-9)).astype(np.float32)
+        pvals[group] = np.nan_to_num(p[order], nan=1.0)
+        pts[group] = (inside > 0).mean(0)
+    adj = {k: np.minimum(v * len(gene_names), 1.0) for k, v in pvals.items()}
+    return {
+        "params": {
+            "groupby": groupby,
+            "reference": "rest",
+            "method": "t-test",
+            "use_raw": False,
+            "layer": None,
+            "corr_method": "benjamini-hochberg",
+        },
+        "names": _rec(names),
+        "scores": _rec(scores),
+        "logfoldchanges": _rec(lfc),
+        "pvals": _rec(pvals),
+        "pvals_adj": _rec(adj),
+        "pts": pd.DataFrame(pts, index=pd.Index(gene_names)),
+    }

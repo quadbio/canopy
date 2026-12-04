@@ -23,6 +23,8 @@ data (October 2026) and reviewed in two full cold reviews and ten fix batches. N
   hover, and *Split by* a column into panels (categories, yes/no, or numbers with up to 64
   different values, such as time points).
 - **Genes.** Search by symbol or id; values from `X` or any layer; whole-number counts exact.
+- **Marker genes.** Results of scanpy's `rank_genes_groups` saved in the file: choose the
+  column and a group to list its 50 best genes, and click one to colour the view by it.
 - **Spatial sections.** OME-Zarr images by channel (tile by tile), cell outlines filled or
   outlined, transcripts per gene; coordinate systems and affine transforms from SpatialData.
 - **Plots.** Each view can plot its colouring against a second feature: violins (with the share
@@ -138,7 +140,7 @@ From a laptop: `ssh -N -L 8765:127.0.0.1:8765 you@host`, then open the link.
 |---|---|
 | `docs/host/host-guide.md` | Installing and running on a shared host, memory sizing, links, upgrades, disk clean-up, diagnostics |
 | `docs/architecture/index.html` | Architecture map, generated from the code: parts, paths, scale and speed, every module, the HTTP API |
-| `docs/decisions/` | Architecture decision records (0001–0015) |
+| `docs/decisions/` | Architecture decision records (0001–0016) |
 | `contract/SPEC.md` | The data contract of converted stores |
 | `docs/demo/` | Demo walk-throughs and the owner's feedback per step |
 | `PROGRESS.md` | What was done when, review rounds and host tests |
@@ -246,6 +248,11 @@ from it: never prune with a missing or new index (prune refuses).
 - `GET /api/datasets/{id}/summary?kind=violin|bars|density&x=obs:<col>|gene:<i>&y=…`: what the
   Plot view draws (per-category histograms with quartiles, a count table, a 2-D histogram);
   counts and statistics only (ADR 0013).
+- `GET /api/datasets/{id}/markers?table=` and `/markers/{result}?group=&n=50`: marker genes
+  from `rank_genes_groups` results in the table's `uns` (scanpy's layout; anndata ≥ 0.8):
+  the results with their groups and how their column matches obs, and a group's top genes
+  (genes not in the var left out). Converted stores keep them in `uns/canopy/markers`
+  (contract 0.3); stores converted before get them once from the source (ADR 0016).
 - `GET /api/datasets/{id}/subset?n=1000000`: sorted int32 indices of representative cells for
   drawing large datasets zoomed out (a converted store's subset, else computed once, stratified
   by the first coloured categorical column).

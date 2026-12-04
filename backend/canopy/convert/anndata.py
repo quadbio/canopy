@@ -43,6 +43,8 @@ from canopy.contract.models import (
 from canopy.contract.write import ANNDATA_ARRAY, anndata_dict_group, array, codecs, consolidate
 from canopy.convert.matrix import ConversionError, CscWriter, GeneStats
 from canopy.data.genes import gene_list
+from canopy.data.markers import find_in_uns
+from canopy.data.markers import write_group as write_markers
 from canopy.data.reader import embedding_dims, parse_colors
 from canopy.inspect.core import dataset_id, open_h5, version_stamp
 from canopy.inspect.guard import open_zarr
@@ -297,6 +299,16 @@ def write_table(
     warnings += stats.warnings
     canopyg = anndata_dict_group(tg["uns"], "canopy")  # type: ignore[arg-type]
     _gene_stats(canopyg, stats)
+    with timed("convert/markers", version=version, table=name) as extra:
+        # marker genes (scanpy rank_genes_groups), placed in the copied var; an empty group says
+        # there are none (contract 0.3; pre-0.8 layouts: not read, owner)
+        found = (
+            find_in_uns(root.get("uns"), [str(x) for x in var.index])
+            if info.layout == "current"
+            else []
+        )
+        write_markers(canopyg, found)
+        extra.update(results=len(found))
     with timed("convert/downsample", version=version, table=name) as extra:
         sizes = _downsample(canopyg, obs, uns)
         extra.update(sizes=sizes)

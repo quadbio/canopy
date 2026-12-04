@@ -676,7 +676,7 @@
       "type": "string"
     },
     "contract_version": {
-      "default": "0.2.0",
+      "default": "0.3.0",
       "title": "Contract Version",
       "type": "string"
     },
@@ -750,7 +750,7 @@
     "source",
     "converter"
   ],
-  "title": "canopy store manifest (contract 0.2.0)",
+  "title": "canopy store manifest (contract 0.3.0)",
   "type": "object",
-  "$id": "https://canopy.local/contract/0.2.0/manifest.schema.json"
+  "$id": "https://canopy.local/contract/0.3.0/manifest.schema.json"
 }

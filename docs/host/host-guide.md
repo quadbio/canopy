@@ -285,6 +285,14 @@ holds while the new release has not converted anything in a newer format: a rele
 so when a release changes the format of converted copies (then the old release ignores them and
 converts again).
 
+**Release with marker genes (contract 0.3, 2026-12-04).** New conversions also copy the marker
+genes saved by scanpy's `rank_genes_groups`. Copies converted before are kept: the first time a
+dataset's markers are looked at, the server reads them from the source file and adds them to
+its copy once (`markers_written` in the log; a copy it cannot write to is logged as
+`markers_write_failed` and its markers are read from the file each time). Nothing is converted
+again, and an older release still reads these copies (the minor version changed, not the
+major).
+
 ## 12. Third test: checklist (linked views, lasso, bundle)
 
 Install the new release as in section 11 (check the absolute paths first). Note the times of

@@ -2,6 +2,8 @@
 
 import { getBinary, getGene, getJson, postJson, url } from './client';
 import type {
+  MarkerList,
+  MarkerSets,
   CatalogStatus,
   Conversion,
   DatasetEntry,
@@ -58,6 +60,12 @@ export const datasets = {
     getJson<PlotSummary>(url(`/api/datasets/${encodeURIComponent(id)}/summary`, { ...q, table }), fetch, { signal }),
   genes: (id: string, table: string | null) =>
     getJson<GeneList>(url(`/api/datasets/${encodeURIComponent(id)}/genes`, { table })),
+  /** Marker gene results stored with the dataset (scanpy rank_genes_groups). */
+  markers: (id: string, table: string | null) =>
+    getJson<MarkerSets>(url(`/api/datasets/${encodeURIComponent(id)}/markers`, { table })),
+  /** The top marker genes of one group of a result. */
+  markerList: (id: string, table: string | null, result: number, group: string) =>
+    getJson<MarkerList>(url(`/api/datasets/${encodeURIComponent(id)}/markers/${result}`, { group, table })),
   /** Gene `i` (position in the gene list); values sent as uint16 (`q=16`): half the bytes, and
    * finer than the 256 colours of a colour map. */
   gene: (id: string, table: string | null, i: number, matrix: string, signal?: AbortSignal) =>

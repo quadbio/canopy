@@ -40,6 +40,8 @@ REFUSAL_CODES = frozenset(
         "unknown_element",
         "unknown_matrix",
         "unknown_gene",
+        "unknown_marker_result",
+        "unknown_group",
         "unknown_folder",
         "path_escape",
         "invalid_folder",

@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 from canopy.catalog import Catalog, PathEscapeError
 from canopy.catalog.db import Row
-from canopy.data import genes, summary
+from canopy.data import genes, markers, summary
 from canopy.data.cache import DatasetCache, MemoryBusyError, store_table, table_info
 from canopy.data.genes import quantise_columns
 from canopy.data.reader import (
@@ -894,3 +894,183 @@ def plot_summary(
         reply = JSONResponse(result, headers={"etag": etag, "cache-control": "private, no-cache"})
         extra["reply_bytes"] = len(reply.body)
     return reply
+
+
+# ---------------------------------------------------------------- marker genes (issue #4)
+class MarkerSet(BaseModel):
+    """One marker result (scanpy rank_genes_groups) of a table."""
+
+    id: int  # its place in the list (what /markers/{id} takes)
+    key: str  # the uns key it is stored under
+    groupby: str
+    method: str | None
+    reference: str | None  # "rest", or the group compared against
+    groups: list[str]
+    fields: list[str]  # scores, logfoldchanges, pvals_adj, pvals, pts, pts_rest (those present)
+    # the groupby column in this table: "categories" (checked), "other" (not a category column,
+    # or too many categories to check) or "missing"
+    column: str
+    missing_groups: list[str]  # groups that are not categories of the column
+
+
+class MarkersReply(BaseModel):
+    available: bool  # False: not offered for this table (`reason`)
+    reason: str | None = None  # "legacy_layout"
+    results: list[MarkerSet]
+
+
+class MarkerGene(BaseModel):
+    name: str  # the gene's name in the gene list (var index made unique): what colouring takes
+    label: str  # its readable symbol when the index holds ids
+    values: dict[str, float | None]  # per field (None: missing)
+
+
+class MarkerList(BaseModel):
+    result: int
+    group: str
+    genes: list[MarkerGene]
+    skipped: int  # top genes of this group not in the dataset's genes (e.g. only in raw)
+
+
+MARKERS_SHOWN = 50  # genes listed per group (owner)
+
+
+def _marker_results(
+    request: Request, row: Row, fp: Fingerprint, path: Path, tname: str | None
+) -> list[markers.MarkerResult]:
+    """The table's marker results, genes placed in the var served. A converted store keeps them
+    (contract 0.3); a store converted before gets them once, read from the source file. Without
+    a store they are read from the file (and kept in the array cache)."""
+    _, cache = _state(request)
+    st = store_table(cache.cache_dir, fp, tname)
+    log = get_logger("canopy.markers")
+
+    def load() -> list[markers.MarkerResult]:
+        if st is not None:
+            stored = markers.read_store(st.path)
+            if stored is not None:
+                return stored
+        var_index = _with_source(
+            request, row, fp, path, tname, lambda src: [str(x) for x in src.var().index]
+        )
+        found: list[markers.MarkerResult] = _with_source(
+            request, row, fp, path, tname, lambda src: src.marker_results(var_index), original=True
+        )
+        if st is not None:
+            try:
+                wrote = markers.add_to_store(st.path, found)
+                log.info("markers_written", dataset_id=row.id, results=len(found), wrote=wrote)
+            except OSError as e:
+                # served from the file all the same; tried again after a restart
+                log.warning("markers_write_failed", dataset_id=row.id, errno=e.errno)
+        return found
+
+    def size(rs: list[markers.MarkerResult]) -> int:
+        return 4096 + sum(r.genes.nbytes * (1 + len(r.values)) for r in rs)
+
+    return cache.array(
+        (str(row.version), str(tname), "markers", _store_mark(request, fp, tname)),
+        load,
+        size,
+        what="markers",
+        dataset_id=row.id,
+    )
+
+
+@router.get("/{id}/markers")
+def marker_sets(request: Request, id: str, table: TableQ = None) -> MarkersReply:
+    """Marker results of a table, each with its groups and how its groupby column matches the
+    table's obs (a result computed before the column or its categories changed)."""
+    row, fp, path = _dataset(request, id)
+    tname, info = _table(fp, table)
+    if info.layout != "current":
+        return MarkersReply(available=False, reason="legacy_layout", results=[])
+    results = _marker_results(request, row, fp, path, tname)
+    served = _effective(request, fp, info, tname)
+    columns = {c.name: c.kind for c in served.obs.columns}
+    out: list[MarkerSet] = []
+    for k, r in enumerate(results):
+        kind = columns.get(r.groupby)
+        missing: list[str] = []
+        status = "missing" if kind is None else "other"
+        if kind == "categorical":
+
+            def column(src: Source, c: str = r.groupby) -> ColumnMeta:
+                return src.column_meta(c)
+
+            meta = _with_source(request, row, fp, path, tname, column)
+            if meta.categories is not None:
+                status = "categories"
+                cats = set(meta.categories)
+                missing = [g for g in r.groups if g not in cats]
+        out.append(
+            MarkerSet(
+                id=k,
+                key=r.key,
+                groupby=r.groupby,
+                method=r.method,
+                reference=r.reference,
+                groups=r.groups,
+                fields=r.fields,
+                column=status,
+                missing_groups=missing,
+            )
+        )
+    return MarkersReply(available=True, results=out)
+
+
+def _finite(v: float) -> float | None:
+    return float(v) if np.isfinite(v) else None
+
+
+@router.get("/{id}/markers/{result}")
+def marker_list(
+    request: Request,
+    id: str,
+    result: int,
+    group: NameQ,
+    table: TableQ = None,
+    n: Annotated[int, Query(ge=1, le=markers.MARKER_DEPTH)] = MARKERS_SHOWN,
+) -> MarkerList:
+    """The top `n` marker genes of one group, best first, with their statistics."""
+    row, fp, path = _dataset(request, id)
+    tname, info = _table(fp, table)
+    if info.layout != "current":
+        raise ApiError(404, "unknown_marker_result", "No marker results in this dataset.")
+    results = _marker_results(request, row, fp, path, tname)
+    if not 0 <= result < len(results):
+        raise ApiError(404, "unknown_marker_result", "No such marker result.")
+    r = results[result]
+    if group not in r.groups:
+        raise ApiError(404, "unknown_group", "No such group in this marker result.")
+    g = r.groups.index(group)
+    _, cache = _state(request)
+    found = _with_source(
+        request,
+        row,
+        fp,
+        path,
+        tname,
+        lambda src: cache.array(
+            (str(row.version), str(tname), "genes"),
+            lambda: genes.gene_list(src.var()),
+            lambda gl: 64 * len(gl.names),
+            what="genes",
+            dataset_id=row.id,
+        ),
+    )
+    out: list[MarkerGene] = []
+    for j, pos in enumerate(r.genes[g][:n]):
+        if pos < 0 or pos >= len(found.names):
+            break
+        name = found.names[int(pos)]
+        label = (found.symbols[int(pos)] if found.symbols else None) or name
+        out.append(
+            MarkerGene(
+                name=name,
+                label=label,
+                values={f: _finite(float(v[g, j])) for f, v in r.values.items()},
+            )
+        )
+    skipped = r.skipped[g] if g < len(r.skipped) else 0
+    return MarkerList(result=result, group=group, genes=out, skipped=skipped)

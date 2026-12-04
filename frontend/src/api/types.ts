@@ -81,6 +81,39 @@ export interface ColumnMeta {
 
 /** Numeric columns with 2 to 64 distinct values: the values (ascending, exactly as /obs sends
  * them) and their labels (`0.1`, `3`). */
+/** A marker gene result (scanpy rank_genes_groups) of a table (issue #4). */
+export interface MarkerSet {
+  id: number;
+  key: string; // the uns key it is stored under
+  groupby: string;
+  method: string | null;
+  reference: string | null; // "rest", or the group compared against
+  groups: string[];
+  fields: string[];
+  /** The groupby column in this table: "categories" (checked), "other" or "missing". */
+  column: 'categories' | 'other' | 'missing';
+  missing_groups: string[]; // groups that are not categories of the column
+}
+
+export interface MarkerSets {
+  available: boolean; // false: not offered (`reason`, e.g. legacy_layout)
+  reason: string | null;
+  results: MarkerSet[];
+}
+
+export interface MarkerGene {
+  name: string; // the gene list's name (what colouring takes)
+  label: string; // the readable symbol
+  values: Record<string, number | null>;
+}
+
+export interface MarkerList {
+  result: number;
+  group: string;
+  genes: MarkerGene[];
+  skipped: number; // top genes of the group not in the dataset's genes
+}
+
 export interface ObsLevels {
   columns: Record<string, { values: number[]; labels: string[] }>;
 }

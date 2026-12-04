@@ -128,6 +128,27 @@ def write_example_store(
         "p99": p99,
     }.items():
         array(stats, name, np.asarray(v, dtype=np.float32), attrs=ANNDATA_ARRAY)
+    # ---- marker genes (§4.7): one result, three genes per cluster (two rows padded with -1)
+    from canopy.data.markers import MarkerResult, write_group
+
+    top = np.full((k, 5), -1, dtype=np.int32)
+    top[:, :3] = (np.arange(k)[:, None] * 3 + np.arange(3)) % n_genes
+    scores = np.where(top >= 0, 10.0 - np.arange(5), np.nan).astype(np.float32)
+    write_group(
+        canopyg,
+        [
+            MarkerResult(
+                key="rank_genes_groups",
+                groupby="cluster",
+                method="wilcoxon",
+                reference="rest",
+                groups=[str(c) for c in cluster.categories],
+                genes=top,
+                values={"scores": scores},
+                skipped=[0] * k,
+            )
+        ],
+    )
     del tables
 
     # ---- image: 3 channels, smooth gradients + cell blobs

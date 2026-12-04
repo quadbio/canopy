@@ -311,6 +311,11 @@ class Source:
         """A converted store's precomputed subset of `n` cells (SPEC §4.5), if there is one."""
         return None
 
+    def marker_results(self, var_index: list[str]) -> list[Any]:
+        """Marker results (scanpy `rank_genes_groups`) in this table's `uns`, genes placed in
+        `var_index` (canopy.data.markers). None in the pre-0.8 layouts (owner: not offered)."""
+        return []
+
     def gene(self, matrix: str, i: int) -> GeneValues:
         """Gene `i` of a CSC or dense matrix, read directly."""
         raise NotImplementedError
@@ -529,6 +534,11 @@ class LazySource(Source):
             return np.asarray(node[:])
 
         return self._read(read)  # type: ignore[no-any-return]
+
+    def marker_results(self, var_index: list[str]) -> list[Any]:
+        from canopy.data.markers import find_in_uns
+
+        return self._read(lambda: find_in_uns(self.group.get("uns"), var_index))  # type: ignore[no-any-return]
 
     def _uns_colors(self, name: str) -> Any:
         uns = self.group.get("uns")

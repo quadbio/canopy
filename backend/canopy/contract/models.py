@@ -14,9 +14,9 @@ from typing import Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 CONTRACT: Final = "canopy-store"
-CONTRACT_VERSION = "0.2.0"
+CONTRACT_VERSION = "0.3.0"
 CONTRACT_MAJOR = 0
-CONTRACT_MINOR = 2
+CONTRACT_MINOR = 3
 
 # Layout constants (SPEC §4–§8)
 X_CHUNK = 262_144
