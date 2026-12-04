@@ -464,7 +464,17 @@ export function restoreWorkspace(): void {
       } catch {
         // no session storage: the focus is not kept
       }
-      if (saved) useWorkspace.getState().setFocus(saved);
+      if (saved) {
+        useWorkspace.getState().setFocus(saved);
+        // a view that is not there any more: the key goes too (review I345 CL-L5)
+        if (useWorkspace.getState().focus === null) {
+          try {
+            sessionStorage.removeItem(FOCUS_KEY);
+          } catch {
+            // ignore
+          }
+        }
+      }
       useWorkspace.subscribe((s, prev) => {
         if (s.focus === prev.focus) return;
         try {

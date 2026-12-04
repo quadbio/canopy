@@ -101,7 +101,9 @@ views (two-feature plots, start of S7), so the contract must not assume maps eit
   view split into panels (it would cover the right-hand panels), and in a tile beside a focused
   view. View types whose charts cannot be panned from under the legend keep the strip
   (`legendBeside`: the plot view). A linked group's legend lies over its views below their
-  title rows (their buttons stay free), above the views (`.group-legend`).
+  title rows, above the views (`.group-legend`). It starts folded when the group shows more than
+  one view (owner, review I345: open, a long legend covered lower rows' title rows and their
+  buttons, as it would cover a split view's panels).
 - **Focus** (GitHub #3, 2026-12-04, owner): every view has a Focus button (four corners); the
   focused view takes the left 75 % of the canvas at full height, the others share the right
   25 % (`focusCells`: one column up to 4 tiles, then two). Focus on another view switches;
@@ -114,7 +116,9 @@ views (two-feature plots, start of S7), so the contract must not assume maps eit
   owner). Offered when no view is linked (independent views, not plots below views) or all
   views are members of the one linked group (`workspace.focusable`; a group and other views
   never share the canvas, and one group opens at a time). Each view keeps its zoom when its
-  tile changes size (scaled with the tile), as before.
+  tile changes size (scaled with the tile), as before; a split view the user moved beside a
+  focused view keeps its first panel's place when its other panels come back on Unfocus, the
+  others joining it (review I345 CL-M2) instead of the whole view being fitted again.
 
 ## Evidence
 - Unit tests:

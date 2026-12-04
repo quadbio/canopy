@@ -1,6 +1,6 @@
 // Panels inside a view's cell: their rectangles, and linked pan and zoom (views/registry.ts).
 
-import { type Cell, fitBounds, gridCells, type Insets, type OrthoState } from './layout';
+import { type Cell, fitBounds, gridCells, type Insets, type OrthoState, resizeView } from './layout';
 import type { Bounds, Link } from './registry';
 
 /** Rectangles (canvas pixels) of `n` panels in `cell`, below the title row and left of an open
@@ -119,3 +119,47 @@ export function fitLayout(l: FitLayout): Record<string, OrthoState> {
   return out;
 }
 
+
+/** A panel's scale relative to a reference panel (the focused member's first panel): the share
+ * of its size, at most 1 (FitLayout.scales; issue #3). From panels, not tiles: a member split
+ * into panels has panels smaller than its tile (review I345 CL-M3). */
+export function panelScale(rect: Pick<Cell, 'width' | 'height'>, ref: Pick<Cell, 'width' | 'height'>): number {
+  return Math.min(1, rect.width / Math.max(ref.width, 1), rect.height / Math.max(ref.height, 1));
+}
+
+/** A member of a linked group, for re-linking. */
+export interface LinkedLayout extends FitLayout {
+  scaleKey: string;
+}
+
+/** After the tiles of a linked group changed size (focus, unfocus, a resized window) once the
+ * user had moved it: `fits` are the members' new fits; in each class of coordinates the largest
+ * member keeps its view (scaled with its tile, `resizeView`) and the others follow it, so all
+ * show the region it shows. `before`: each panel's rectangle before. Members whose largest
+ * panel has no state yet are left as they are. */
+export function relinkResized(
+  members: LinkedLayout[],
+  current: Record<string, OrthoState>,
+  before: Record<string, Pick<Cell, 'width' | 'height'>>,
+  fits: Record<string, OrthoState>,
+): Record<string, OrthoState> {
+  const classes = new Map<string, LinkedLayout[]>();
+  for (const m of members) classes.set(m.scaleKey, [...(classes.get(m.scaleKey) ?? []), m]);
+  const out: Record<string, OrthoState> = {};
+  for (const ls of classes.values()) {
+    const area = (m: LinkedLayout) => (m.rects[0] ? m.rects[0].width * m.rects[0].height : 0);
+    const ref = ls.reduce((a, b) => (area(b) > area(a) ? b : a));
+    const k = ref.keys[0];
+    if (!k || !current[k] || !before[k] || !fits[k]) continue;
+    const scales: Record<string, number> = {};
+    const mine: Record<string, OrthoState> = {};
+    for (const m of ls) {
+      m.keys.forEach((key, j) => {
+        scales[key] = m.scales?.[j] ?? 1;
+        if (current[key]) mine[key] = current[key];
+      });
+    }
+    Object.assign(out, linkedStates('pan+zoom', k, resizeView(current[k], before[k], ref.rects[0]), mine, fits, scales));
+  }
+  return out;
+}

@@ -92,7 +92,7 @@ export const useMarkerSets = (id: string, table: string | null, version: string 
     queryFn: () => datasets.markers(id, table),
     enabled: enabled && !!version,
     staleTime: Infinity,
-    retry: false,
+    retry: 1, // one more try for a passing failure; then the section shows the error
   });
 
 /** The top marker genes of one group. */

@@ -9,8 +9,9 @@ result computed on `raw`) are skipped. Gene positions refer to the var of the ta
 store's when converted).
 
 In a store, `tables/<t>/uns/canopy/markers` holds one dict group per result ("0", "1", …): the
-result's description in its attributes, `genes` (int32, groups × depth, -1 after the last gene)
-and one float32 array per field (NaN where missing). The group without children says the
+result's description in its attributes, `genes` (int32, groups × depth, -1 after the last gene),
+`ranks` (int32, each gene's rank in the result, 0 after the last) and one float32 array per
+field (NaN where missing). The group without children says the
 source has none, so it is not looked for again. Written by conversions, and once by the server
 for stores converted before (atomically: built beside it, then renamed; not in the table's
 consolidated metadata, so it is read without it).
@@ -52,6 +53,9 @@ class MarkerResult:
     reference: str | None  # "rest" or a group
     groups: list[str]
     genes: np.ndarray  # int32 (groups × depth): positions in the served var, -1 after the last
+    # int32 (groups × depth): each gene's rank in the result (1 = best, among named rows), 0
+    # after the last; the ranks of genes left out are the gaps
+    ranks: np.ndarray
     values: dict[str, np.ndarray] = field(default_factory=dict)  # float32 (groups × depth)
     skipped: list[int] = field(default_factory=list)  # per group: top genes not in var
 
@@ -93,14 +97,60 @@ def _params(node: Any) -> dict[str, Any] | None:
     return out if isinstance(out, dict) else None
 
 
+def _decode(values: Any) -> list[str]:
+    return [_text(x) for x in np.asarray(values, dtype=object)]
+
+
+def _frame_columns(node: Any) -> list[str]:
+    """The columns of an anndata data frame group, in their order."""
+    order = node.attrs.get("column-order", [])
+    return [_text(c) for c in np.atleast_1d(np.asarray(order, dtype=object))]
+
+
+def _column_rows(node: Any, rows: np.ndarray | int) -> np.ndarray | None:
+    """Rows of one data frame column without reading the rest: `rows` = the first n, or sorted
+    unique positions. Plain arrays and categoricals; other encodings: None (left out)."""
+    if not _is_group(node):
+        if isinstance(rows, int):
+            return np.asarray(node[: min(rows, node.shape[0])])
+        return np.asarray(node[rows]) if len(rows) else np.zeros(0)
+    kind = _attr(node, "encoding-type")
+    if kind in ("string-array", "nullable-string-array") or (
+        kind is None and hasattr(node, "keys") and "values" in node
+    ):
+        # strings stored as a group: read whole (a column of names, as long as the var)
+        from anndata.io import read_elem
+
+        whole = np.asarray(read_elem(node), dtype=object)
+        return whole[:rows] if isinstance(rows, int) else whole[rows]
+    if kind == "categorical" and "codes" in node:
+        codes = (
+            np.asarray(node["codes"][: min(rows, node["codes"].shape[0])])
+            if isinstance(rows, int)
+            else np.asarray(node["codes"][rows])
+        )
+        from anndata.io import read_elem
+
+        cats = np.asarray(read_elem(node["categories"]), dtype=object)
+        return np.array([cats[c] if c >= 0 else "nan" for c in codes], dtype=object)
+    return None
+
+
 def _top_rows(node: Any, depth: int) -> pd.DataFrame | None:
     """The first `depth` rows of a per-group field: a rec-array (h5py compound or zarr
-    structured array) or a data frame, as a frame with one column per group."""
-    from anndata.io import read_elem
-
+    structured array) or a data frame group (only those rows and at most MAX_GROUPS columns
+    are read), as a frame with one column per group."""
     if _is_group(node):
-        df = read_elem(node)
-        return df.iloc[:depth] if isinstance(df, pd.DataFrame) else None
+        if _attr(node, "encoding-type") != "dataframe":
+            return None
+        out = {}
+        for c in _frame_columns(node)[:MAX_GROUPS]:
+            if c not in node:
+                continue
+            v = _column_rows(node[c], depth)
+            if v is not None:
+                out[c] = v
+        return pd.DataFrame(out) if out else None
     names = getattr(node.dtype, "names", None)
     if not names:
         return None
@@ -108,18 +158,45 @@ def _top_rows(node: Any, depth: int) -> pd.DataFrame | None:
     return pd.DataFrame({_text(n): rows[n] for n in names[:MAX_GROUPS]})
 
 
-def _gene_table(node: Any) -> pd.DataFrame | None:
-    """`pts` / `pts_rest`: genes × groups (index: gene names)."""
+def _gene_values(
+    node: Any, groups: list[str], wanted: list[list[str]], depth: int
+) -> np.ndarray | None:
+    """`pts` / `pts_rest` (a genes × groups data frame) at the marker genes only: the index is
+    read, then for each group just the rows of its genes. groups × depth, NaN where missing."""
+    if not _is_group(node) or _attr(node, "encoding-type") != "dataframe":
+        return None
+    index_key = _attr(node, "_index") or "_index"
+    if index_key not in node:
+        return None
+    first: dict[str, int] = {}
     from anndata.io import read_elem
 
-    try:
-        df = read_elem(node)
-    except Exception:  # noqa: BLE001 - an unreadable optional field is left out
-        return None
-    return df if isinstance(df, pd.DataFrame) else None
+    for i, name in enumerate(_decode(read_elem(node[index_key]))):  # the gene names only
+        first.setdefault(name, i)
+    columns = set(_frame_columns(node))
+    out = np.full((len(groups), depth), np.nan, dtype=np.float32)
+    for g, group in enumerate(groups):
+        if group not in columns or group not in node:
+            continue
+        at = [first.get(n, -1) for n in wanted[g]]
+        rows = np.unique([a for a in at if a >= 0])
+        v = _column_rows(node[group], rows)
+        if v is None:
+            continue
+        got = dict(
+            zip(
+                rows.tolist(),
+                pd.to_numeric(pd.Series(v), errors="coerce").to_numpy(np.float64),
+                strict=False,
+            )
+        )
+        out[g, : len(at)] = [got.get(a, np.nan) for a in at]
+    return out
 
 
-def _read_result(key: str, node: Any, positions: dict[str, int], depth: int) -> MarkerResult | None:
+def _read_result(
+    key: str, node: Any, positions: dict[str, list[int]], depth: int
+) -> MarkerResult | None:
     params = _params(node)
     if params is None:
         return None
@@ -129,51 +206,62 @@ def _read_result(key: str, node: Any, positions: dict[str, int], depth: int) -> 
     groups = [str(c) for c in names.columns]
     n = len(groups)
     genes = np.full((n, depth), -1, dtype=np.int32)
+    ranks = np.zeros((n, depth), dtype=np.int32)
     keep: list[np.ndarray] = []  # per group: rows kept (genes in var), in rank order
+    kept_names: list[list[str]] = []
     skipped: list[int] = []
     for g, col in enumerate(names.columns):
-        rows, pos = [], []
-        for r, name in enumerate(names[col]):
-            p = positions.get(_text(name))
-            if p is not None:
-                rows.append(r)
-                pos.append(p)
+        rows, pos, rk, nm = [], [], [], []
+        seen: dict[str, int] = {}
+        named = 0  # rank among real names (rank_genes_groups_filter leaves NaN in place)
+        missing = 0
+        for r, raw in enumerate(names[col]):
+            name = _text(raw)
+            if name in ("nan", "", "None"):
+                continue
+            named += 1
+            # a name the var holds several times: its k-th mention is the k-th gene of that
+            # name, so two rows never point at one gene (which one is which cannot be known)
+            k = seen.get(name, 0)
+            seen[name] = k + 1
+            at = positions.get(name, [])
+            if k >= len(at):
+                missing += 1
+                continue
+            rows.append(r)
+            pos.append(at[k])
+            rk.append(named)
+            nm.append(name)
         genes[g, : len(pos)] = pos
+        ranks[g, : len(rk)] = rk
         keep.append(np.asarray(rows, dtype=np.int64))
-        # names filtered out by rank_genes_groups_filter are NaN: not counted as skipped
-        skipped.append(
-            sum(1 for x in names[col] if _text(x) not in ("nan", "") and _text(x) not in positions)
-        )
+        kept_names.append(nm)
+        skipped.append(missing)
     values: dict[str, np.ndarray] = {}
     for f in VALUE_FIELDS:
         if f not in node:
             continue
         rows_f = _top_rows(node[f], depth)
-        if rows_f is None or len(rows_f.columns) != n:
+        if rows_f is None or [str(c) for c in rows_f.columns] != groups:
             continue
         arr = np.full((n, depth), np.nan, dtype=np.float32)
         for g, col in enumerate(rows_f.columns):
-            col_v = pd.to_numeric(rows_f[col], errors="coerce").to_numpy(dtype=np.float64)
-            k = keep[g][keep[g] < len(col_v)]
-            arr[g, : len(k)] = col_v[k]
+            col_v = pd.to_numeric(pd.Series(rows_f[col]), errors="coerce").to_numpy(
+                dtype=np.float64
+            )
+            sel = keep[g][keep[g] < len(col_v)]
+            arr[g, : len(sel)] = col_v[sel]
         values[f] = arr
     for f in TABLE_FIELDS:
         if f not in node:
             continue
-        df = _gene_table(node[f])
-        if df is None:
+        try:
+            arr_t = _gene_values(node[f], groups, kept_names, depth)
+        except Exception as e:  # noqa: BLE001 - an unreadable optional field is left out
+            log.warning("markers_field_unreadable", error_type=type(e).__name__)
             continue
-        df.index = df.index.map(_text)
-        df.columns = df.columns.map(_text)
-        arr = np.full((n, depth), np.nan, dtype=np.float32)
-        for g, col in enumerate(names.columns):
-            if str(col) not in df.columns:
-                continue
-            s = pd.to_numeric(df[str(col)], errors="coerce")
-            s = s[~s.index.duplicated()]
-            gene_names = [_text(x) for x in names[col].iloc[keep[g]]]
-            arr[g, : len(gene_names)] = s.reindex(gene_names).to_numpy(dtype=np.float64)
-        values[f] = arr
+        if arr_t is not None:
+            values[f] = arr_t
     return MarkerResult(
         key=key,
         groupby=_text(params["groupby"]),
@@ -181,17 +269,24 @@ def _read_result(key: str, node: Any, positions: dict[str, int], depth: int) -> 
         reference=_opt_text(params.get("reference")),
         groups=groups,
         genes=genes,
+        ranks=ranks,
         values=values,
         skipped=skipped,
     )
 
 
-def var_positions(var_index: list[str]) -> dict[str, int]:
-    """Gene name → its first position in var."""
-    out: dict[str, int] = {}
+def var_positions(var_index: list[str]) -> dict[str, list[int]]:
+    """Gene name → its positions in var, in order."""
+    out: dict[str, list[int]] = {}
     for i, name in enumerate(var_index):
-        out.setdefault(name, i)
+        out.setdefault(name, []).append(i)
     return out
+
+
+def read_bytes_estimate(n_vars: int) -> int:
+    """Peak memory of reading a table's results: the gene list and indexes of `pts` frames
+    (names), and at most MAX_RESULTS × MAX_GROUPS × MARKER_DEPTH values per field."""
+    return 400 * n_vars + MAX_GROUPS * MARKER_DEPTH * (8 * 8 + 64) + (64 << 20)
 
 
 def find_in_uns(uns: Any, var_index: list[str], depth: int = MARKER_DEPTH) -> list[MarkerResult]:
@@ -244,6 +339,7 @@ def write_group(canopy: zarr.Group, results: list[MarkerResult]) -> None:
             }
         )
         array(rg, "genes", r.genes.astype(np.int32), attrs=ANNDATA_ARRAY)
+        array(rg, "ranks", r.ranks.astype(np.int32), attrs=ANNDATA_ARRAY)
         for f, v in r.values.items():
             array(rg, f, v.astype(np.float32), attrs=ANNDATA_ARRAY)
 
@@ -268,11 +364,21 @@ def read_store(table: Path) -> list[MarkerResult] | None:
                 reference=a.get("reference"),
                 groups=[str(x) for x in a["groups"]],
                 genes=np.asarray(rg["genes"][...]),
+                ranks=_ranks(rg),
                 values=values,
                 skipped=[int(x) for x in a.get("skipped", [])],
             )
         )
     return out
+
+
+def _ranks(rg: Any) -> np.ndarray:
+    """A result's `ranks`; a group written by a development build before ranks existed: the
+    order of its genes."""
+    if "ranks" in rg:
+        return np.asarray(rg["ranks"][...])
+    genes = np.asarray(rg["genes"][...])
+    return np.where(genes >= 0, np.arange(1, genes.shape[1] + 1), 0).astype(np.int32)
 
 
 _write_locks: dict[str, threading.Lock] = {}
@@ -282,34 +388,47 @@ _write_guard = threading.Lock()
 def add_to_store(table: Path, results: list[MarkerResult]) -> bool:
     """Write `results` into a converted table that has no markers yet: built in a hidden folder
     beside, then renamed into place, so readers never see half a group. False when another
-    writer came first (or the store is gone)."""
+    writer came first, the store is gone, or an incomplete `markers` folder younger than an
+    hour is in the way (logged); an older one is removed first."""
     parent = table.joinpath(*STORE_GROUP[:-1])
     final = parent / STORE_GROUP[-1]
     with _write_guard:
         lock = _write_locks.setdefault(str(final), threading.Lock())
-    with lock:
-        if (final / "zarr.json").exists():
-            return False
-        if not (parent / "zarr.json").is_file():
-            return False
-        _clear_stale(parent)
-        tmp = parent / f"{_TMP_PREFIX}{uuid.uuid4().hex[:12]}"
-        try:
-            root = zarr.open_group(tmp, mode="w", zarr_format=3)
-            write_group(root, results)
-            os.rename(tmp / "markers", final)
-        except OSError:
+    try:
+        with lock:
             if (final / "zarr.json").exists():
                 return False
-            raise
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-    with _write_guard:
-        _write_locks.pop(str(final), None)
+            if not (parent / "zarr.json").is_file():
+                return False
+            _clear_stale(parent)
+            if final.exists():
+                # left by hand (a copy, an interrupted rsync): in the way of the rename
+                if time.time() - final.stat().st_mtime > STALE_S:
+                    shutil.rmtree(final, ignore_errors=True)
+                if final.exists():
+                    log.warning("markers_incomplete_folder")
+                    return False
+            tmp = parent / f"{_TMP_PREFIX}{uuid.uuid4().hex[:12]}"
+            try:
+                root = zarr.open_group(tmp, mode="w", zarr_format=3)
+                write_group(root, results)
+                os.rename(tmp / "markers", final)
+            except OSError:
+                if (final / "zarr.json").exists():
+                    return False
+                raise
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+    finally:
+        with _write_guard:
+            _write_locks.pop(str(final), None)
     return True
 
 
-def _clear_stale(parent: Path, age_s: float = 3600) -> None:
+STALE_S = 3600.0  # a leftover of a write older than this died with its writer
+
+
+def _clear_stale(parent: Path, age_s: float = STALE_S) -> None:
     """Folders left by a write that died (older than an hour)."""
     now = time.time()
     try:

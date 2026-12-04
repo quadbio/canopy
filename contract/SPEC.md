@@ -1,12 +1,12 @@
-# Canopy data contract, version 0.3 (draft 2026-12-04, awaiting approval; 0.2 approved 2026-10-10)
+# Canopy data contract, version 0.3 (approved 2026-12-04; 0.2 approved 2026-10-10)
 
 The data contract defines **Canopy stores**: the converted form of a dataset that the Canopy server and
 browser read at full speed. It also states what the **direct preview** may read from original
 files. The machine-readable part is `schema/manifest.schema.json` (generated from
 `backend/canopy/contract/models.py`); `canopy validate <store>` checks a store against both.
 
-Status: **v0.3 draft** (2026-12-04): adds marker genes (§4.7, issue #4), marked **[v0.3]**;
-nothing else changes, and 0.2 stores stay valid. **v0.2 approved** (2026-10-10, option A),
+Status: **v0.3 approved** (2026-12-04, with the cold review's changes): adds marker genes
+(§4.7, issue #4), marked **[v0.3]**; nothing else changes, and 0.2 stores stay valid. **v0.2 approved** (2026-10-10, option A),
 replacing v0.1 before any converter wrote stores. The v0.1 review decisions (§11) are unchanged. What changed and why:
 `history/v0.1-to-v0.2-comparison.md`; every change is marked **[v0.2]** below.
 
@@ -64,8 +64,9 @@ replacing v0.1 before any converter wrote stores. The v0.1 review decisions (§1
   passes. A folder without `manifest.json` is incomplete and is ignored.
 - **Consolidated metadata** is written for each table group (anndata reads through it) and for
   the store root, *after* all arrays are written. Stale consolidated metadata hides arrays from
-  anndata and is a validation error. **[v0.3]** One exception: marker genes added by the server
-  to a store converted before 0.3 (§4.7) are not in its consolidated metadata.
+  anndata and is a validation error; the validator compares it with the folders on disk.
+  **[v0.3]** One exception: marker genes added by the server to a store converted before 0.3
+  (§4.7) are not in its consolidated metadata.
 - Element names are the source's names (SpatialData element names; `table` for a plain AnnData
   file). Names are restricted to `[A-Za-z0-9._-]`; other characters are replaced by `_` and the
   original name is kept in the manifest (`source_name`). **[v0.2]** Each element's `path` is
@@ -166,23 +167,33 @@ automatically. The browser offers them for faceting (one panel per section) and 
 ### 4.7 Marker genes (`uns/canopy/markers`) [v0.3]
 
 Results of scanpy's `rank_genes_groups` found in the source table's `uns`: every entry with
-`names` (one field per group, genes best first) and `params.groupby`, whatever its key. Only
-the anndata ≥ 0.8 layouts are read (older files: none, owner).
+`names` (one column per group, genes best first; a rec-array or a data frame) and
+`params.groupby`, whatever its key. Only the anndata ≥ 0.8 layouts are read (older files: none,
+owner). Only the first 100 rows of each group are read; `pts` / `pts_rest` (gene × group frames)
+only at those genes.
 
 - `markers` is an anndata dict group with attribute `canopy.markers` = the number of results;
   **0 means the source has none** (so the server does not look again). Results are dict groups
   `0`, `1`, … (at most 16, in the order of their keys), attribute `canopy`: `key` (the uns key),
-  `groupby`, `method`, `reference`, `groups` (list), `fields` (the arrays present), `skipped`
-  (per group: top genes that are not in the table's var, e.g. computed on `raw`).
-- `genes`: int32, groups × 100: the positions in the table's var of each group's first 100
-  genes that are in the var, best first; -1 after the last. Genes not in the var are left out.
+  `groupby`, `method`, `reference`, `groups` (1 to 1,000), `fields` (the arrays present),
+  `skipped` (per group: names among the first 100 that are not in the table's var, e.g.
+  computed on `raw`).
+- `genes`: int32, **exactly groups × 100**: the positions in the table's var of the genes among
+  each group's first 100 rows that are in the var, best first; -1 after the last (and only
+  there). Genes not in the var are left out. A name the var holds several times: its k-th
+  mention in a group is the k-th gene of that name (which is which cannot be known).
+- `ranks`: int32, the shape of `genes`: each gene's rank in the result (1 = best, counting rows
+  with a name; `rank_genes_groups_filter` leaves NaN names that are not counted), increasing
+  along a group, 0 after the last gene. The gaps are the genes left out.
 - `scores`, `logfoldchanges`, `pvals_adj`, `pvals`, `pts`, `pts_rest` (those in the source):
   float32 with the shape of `genes`, the value of the gene at the same place; NaN where missing.
-- A conversion writes the group before consolidating. For a store converted before 0.3 the
-  server adds it once, read from the source file: built in a hidden folder beside it
-  (`.markers-tmp-<random>`), then renamed into place, and not added to the consolidated metadata
-  (rewriting that while the store is served could expose a half-written file); readers open it
-  without consolidated metadata.
+- A conversion writes the group before consolidating: in a 0.3 store it is in the consolidated
+  metadata. For a store converted before 0.3 the server adds it once, read from the source file:
+  built in a hidden folder beside it (`.markers-tmp-<random>`), then renamed into place, and not
+  added to the consolidated metadata (rewriting that while the store is served could expose a
+  half-written file); readers open it without consolidated metadata. A hidden folder left by a
+  write that died is ignored by readers and the validator and removed by the next write after
+  an hour.
 
 ## 5. Images (OME-NGFF 0.5)
 
@@ -362,8 +373,10 @@ manifest schema, the validator checks every rule above that can be checked, incl
 - **Tables:** X is CSC with sorted, unique row indices per gene (checked chunk by chunk);
   `indptr` runs 0…nnz; obs columns match the manifest's categorical / numeric lists;
   `var_names_column` and `section_keys` exist; `region` elements exist; colour list lengths;
-  **[v0.3]** `uns/canopy/markers` present (from 0.3), its results' attributes, `genes` int32 with
-  one row per group and positions inside the var, fields float32 of the same shape.
+  **[v0.3]** `uns/canopy/markers` present (from 0.3), at most 16 results, each checked on its
+  own: attributes, 1–1,000 groups, `genes` and `ranks` int32 of exactly groups × 100, positions
+  inside the var, -1 only after the last gene, ranks increasing (0 after the last), fields
+  float32 of the same shape.
 - **Images / labels:** pyramid level shapes; channel windows within the dtype range; labels below
   2³²; lookup length `max_label + 1`; NGFF `image-label` metadata.
 - **Shapes:** rings closed and counter-clockwise; `starts` non-decreasing, ending at V; block boxes

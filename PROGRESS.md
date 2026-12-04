@@ -537,3 +537,18 @@ Resume rule: read this file, then continue with the first unchecked step.
   metadata; validator exception). Pre-0.8 layouts: not offered. Browser: Markers section in the
   colour settings (not in linked views), 50 genes, click colours. Demo data: three results.
   Tests: 9 backend, 2 unit, 2 e2e.
+- 2026-12-04 Cold review of #3/#4/#5 (../reviews/code_review_I345/: Claude, Codex, Kimi read-only;
+  Antigravity gave no report: its headless mode needs the auto-approve flag, blocked here). One
+  high (marker frames read whole, outside the memory budget), medium: split members in a focused
+  group, zoom lost on Unfocus, group legend over buttons, duplicate var names, silent errors,
+  validator exemption for 0.3, depth not enforced, tmp leftovers, vanished source. Owner: fix
+  all (batch R12); group legend folded by default when the group shows more than one view;
+  contract 0.3 approved with R12's changes (exactly 100 per group; the late-group exception only
+  for stores converted before 0.3).
+- 2026-12-04 Batch R12 DONE (../reviews/code_review_I345/R12-fixes.md): marker frames read at the
+  marker genes only and the read reserved; panel-based scales in focused groups; a split view
+  keeps its zoom on Unfocus; group legend folded when the group shows more than one view;
+  duplicate names, ranks and skipped counts; errors with Retry; ETags; text columns checked;
+  validator: exception only before 0.3, nodes listed from the folders on disk (a pre-existing
+  blind spot), depth/ranks/caps per result, tmp folders ignored; write-back leftovers cleaned.
+  Contract 0.3 approved (SPEC §4.7: `ranks`, exactly 100 per group).

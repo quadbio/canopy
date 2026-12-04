@@ -87,6 +87,24 @@ test('a split view beside a focused one shows its first panel; its panels come b
   await expect(cells(page).nth(0).getByTestId('panel')).toHaveCount(0);
   await page.getByTestId('unfocus').click();
   await expect(cells(page).nth(0).getByTestId('panel')).toHaveCount(3);
+
+  // zoomed by the user beside a focused view: its zoom is kept on Unfocus, not refitted
+  // (review I345 CL-M2): the zoom follows the tile's size, not a new fit
+  const fitted = await zoomOf(page, 0);
+  await cells(page).nth(1).getByTestId('view-focus').click();
+  await expect(cells(page).nth(0)).toHaveClass(/minor/);
+  const b0 = await box(page, 0);
+  await page.mouse.move(b0.x + b0.width / 2, b0.y + b0.height / 2);
+  await page.mouse.wheel(0, -600);
+  await expect.poll(async () => zoomOf(page, 0)).toBeGreaterThan(fitted + 0.3);
+  const small = await zoomOf(page, 0);
+  const smallWidth = b0.width;
+  await page.getByTestId('unfocus').click();
+  await expect(cells(page).nth(0).getByTestId('panel')).toHaveCount(3);
+  const after = await zoomOf(page, 0);
+  // not the fit of the whole view again: still zoomed in relative to it
+  expect(after).toBeGreaterThan(fitted + 0.2);
+  expect(Math.abs(after - small)).toBeLessThan(Math.abs(Math.log2(smallWidth / 50)) + 1);
   expect(errors).toEqual([]);
 });
 
@@ -109,8 +127,10 @@ test('linked views: focus a member; all members show the same region', async ({ 
   };
   const expectSameRegion = async () => {
     for (const k of [1, 2]) {
-      const s = await scale(k);
-      await expect.poll(async () => (await zoomOf(page, k)) - (await zoomOf(page, 0))).toBeCloseTo(Math.log2(s), 1);
+      // tiles measured with the zooms, in one go (the layout may still settle after a resize)
+      await expect
+        .poll(async () => (await zoomOf(page, k)) - (await zoomOf(page, 0)) - Math.log2(await scale(k)))
+        .toBeCloseTo(0, 1);
     }
   };
   await expectSameRegion();
@@ -121,6 +141,9 @@ test('linked views: focus a member; all members show the same region', async ({ 
   await expect.poll(async () => zoomOf(page, 0)).toBeGreaterThan(0);
   await expectSameRegion();
   await page.screenshot({ path: 'test-results/screens/focus-linked.png' });
+  // a resized window: the members still show the large one's region (review I345 KM-M3)
+  await page.setViewportSize({ width: 1200, height: 760 });
+  await expectSameRegion();
   // back to the grid: one scale again
   await page.getByTestId('unfocus').click();
   await expect.poll(async () => Math.abs((await zoomOf(page, 1)) - (await zoomOf(page, 0)))).toBeLessThan(0.05);

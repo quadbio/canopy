@@ -18,8 +18,9 @@ test('marker genes: list a group’s best genes and colour the view by one', asy
   const rows = page.getByTestId('marker-list').locator('.marker-row');
   await expect(rows).toHaveCount(50);
   await expect(rows.first()).toContainText('Tcell_m');
-  // the file's best gene is not in the matrix (computed on raw): left out, and said
-  await expect(page.getByTestId('marker-skipped')).toContainText('1 of the top genes is not among');
+  // the file's best gene is not in the matrix (computed on raw): left out, its rank skipped
+  await expect(rows.first().locator('.marker-rank')).toHaveText('2');
+  await expect(page.getByTestId('marker-skipped')).toContainText('1 gene ranked above the last one listed is not among');
   await expect(page.getByTestId('marker-note')).toHaveCount(0);
 
   // a click colours the view by the gene

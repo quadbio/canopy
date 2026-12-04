@@ -195,3 +195,223 @@ def test_a_0_3_store_without_markers_is_invalid(tmp_path: Path) -> None:
     rep = validate_store(r.store)
     assert not rep.ok and any("markers missing" in e for e in rep.errors)
     assert store_dir(tmp_path / "cache", fp.dataset_id) == r.store
+
+
+# ---------------------------------------------------------------- review I345 (batch R12)
+def _rgg(names: dict[str, list[str]], groupby: str = "cluster", frame: bool = False) -> dict:
+    """A small rank_genes_groups result; `frame`: names as a data frame (not a rec-array)."""
+    import pandas as pd
+
+    n = max(len(v) for v in names.values())
+    cols = {g: v + ["nan"] * (n - len(v)) for g, v in names.items()}
+    scores = {g: np.linspace(10, 1, n).astype(np.float32) for g in names}
+    rec = lambda d: np.rec.fromarrays(list(d.values()), names=list(d.keys()))  # noqa: E731
+    return {
+        "params": {"groupby": groupby, "reference": "rest", "method": "wilcoxon"},
+        "names": pd.DataFrame(cols)
+        if frame
+        else rec({g: np.array(v, dtype=object) for g, v in cols.items()}),
+        "scores": rec(scores),
+    }
+
+
+def _small(path: Path, var: list[str], uns: dict, obs_kind: str = "categorical") -> None:
+    import anndata as ad
+    import pandas as pd
+
+    a = ad.AnnData(X=np.ones((6, len(var)), dtype=np.float32))
+    a.var_names = var
+    labels = ["a", "b", "a", "b", "a", "b"]
+    a.obs["cluster"] = pd.Categorical(labels) if obs_kind == "categorical" else labels
+    a.uns["rank_genes_groups"] = uns
+    path.parent.mkdir(parents=True, exist_ok=True)
+    a.write_h5ad(path)
+
+
+def test_duplicate_names_point_at_different_genes(cfg: Config) -> None:
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # anndata warns about the non-unique var names
+        _small(
+            cfg.data_roots[0].path / "dup.h5ad",
+            ["A", "A", "B"],
+            _rgg({"a": ["A", "A", "B"], "b": ["B"]}),
+        )
+    c = client_for(cfg)
+    id = entry_id("data", "dup.h5ad")
+    body = c.get(f"/api/datasets/{id}/markers/0", params={"group": "a"}).json()
+    assert [g["name"] for g in body["genes"]] == ["A", "A-1", "B"]
+    assert [g["rank"] for g in body["genes"]] == [1, 2, 3]
+
+
+def test_filtered_names_and_genes_not_in_x_leave_rank_gaps(cfg: Config) -> None:
+    names = {"a": ["nan", "OnlyRaw", "A", "nan", "B", "OnlyRaw2", "C"], "b": ["C"]}
+    _small(cfg.data_roots[0].path / "f.h5ad", ["A", "B", "C"], _rgg(names, frame=True))
+    c = client_for(cfg)
+    id = entry_id("data", "f.h5ad")
+    body = c.get(f"/api/datasets/{id}/markers/0", params={"group": "a"}).json()
+    # ranks count named rows only; the two genes not in X are the gaps
+    assert [(g["name"], g["rank"]) for g in body["genes"]] == [("A", 2), ("B", 3), ("C", 5)]
+    assert body["skipped"] == 2
+    two = c.get(f"/api/datasets/{id}/markers/0", params={"group": "a", "n": 1}).json()
+    assert two["skipped"] == 1  # only the gene ranked above the last one listed
+
+
+def test_text_columns_are_checked_and_replies_revalidate(cfg: Config) -> None:
+    _small(
+        cfg.data_roots[0].path / "t.h5ad",
+        ["A", "B"],
+        _rgg({"a": ["A"], "gone": ["B"]}),
+        obs_kind="string",
+    )
+    c = client_for(cfg)
+    id = entry_id("data", "t.h5ad")
+    r = c.get(f"/api/datasets/{id}/markers")
+    s0 = r.json()["results"][0]
+    assert s0["column"] == "categories" and s0["missing_groups"] == ["gone"]
+    again = c.get(f"/api/datasets/{id}/markers", headers={"if-none-match": r.headers["etag"]})
+    assert again.status_code == 304
+    lst = c.get(f"/api/datasets/{id}/markers/0", params={"group": "a"})
+    assert lst.headers["cache-control"] == "private, no-cache"
+    assert (
+        c.get(
+            f"/api/datasets/{id}/markers/0",
+            params={"group": "a"},
+            headers={"if-none-match": lst.headers["etag"]},
+        ).status_code
+        == 304
+    )
+
+
+def test_pts_is_read_at_the_marker_genes_only(tmp_path: Path) -> None:
+    """A large `pts` frame (100,000 genes × 100 groups, 80 MB) is not read whole."""
+    import tracemalloc
+
+    import anndata as ad
+    import h5py
+    import pandas as pd
+
+    n_genes, groups = 100_000, [f"g{i}" for i in range(100)]
+    var = [f"G{i}" for i in range(n_genes)]
+    rng = np.random.default_rng(0)
+    pts = pd.DataFrame(rng.random((n_genes, len(groups))), index=var, columns=groups)
+    uns = _rgg({g: [f"G{i * 7 + j}" for j in range(100)] for i, g in enumerate(groups)})
+    uns["pts_rest"] = pts
+    a = ad.AnnData(X=np.zeros((2, n_genes), dtype=np.float32))
+    a.var_names = var
+    a.uns["rank_genes_groups"] = uns
+    a.write_h5ad(tmp_path / "big.h5ad")
+    del a, uns
+    with h5py.File(tmp_path / "big.h5ad") as f:
+        tracemalloc.start()
+        found = markers.find_in_uns(f["uns"], var)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    assert peak < 40 * 2**20, peak / 2**20
+    r = found[0]
+    np.testing.assert_allclose(
+        r.values["pts_rest"][3, :5], pts.loc[[f"G{21 + j}" for j in range(5)], "g3"]
+    )
+
+
+def test_too_many_results_are_capped(tmp_path: Path) -> None:
+    import anndata as ad
+    import h5py
+
+    a = ad.AnnData(X=np.zeros((2, 2), dtype=np.float32))
+    a.var_names = ["A", "B"]
+    for k in range(markers.MAX_RESULTS + 2):
+        a.uns[f"rgg_{k:02d}"] = _rgg({"a": ["A", "B"]})
+    a.write_h5ad(tmp_path / "many.h5ad")
+    with h5py.File(tmp_path / "many.h5ad") as f:
+        assert len(markers.find_in_uns(f["uns"], ["A", "B"])) == markers.MAX_RESULTS
+
+
+def test_a_dataset_whose_file_is_gone_answers_like_its_other_requests(
+    cfg: Config, demo_file: Path
+) -> None:
+    """Review KM-M2 assumed the rest of a converted dataset keeps working when its file is gone:
+    every request answers 410 then (the catalog rescans), markers as the others."""
+    from test_convert import _wait
+
+    c, id = _client(cfg, demo_file)
+    job = c.post(f"/api/datasets/{id}/convert", json={}).json()
+    assert _wait(c, job["id"], c.app)["state"] == "done"
+    store = next(p.parent for p in cfg.cache_dir.rglob("manifest.json"))
+    table = store / "tables" / TABLE
+    shutil.rmtree(table / "uns" / "canopy" / "markers")
+    (cfg.data_roots[0].path / "demo.h5ad").rename(cfg.data_roots[0].path.parent / "elsewhere.h5ad")
+    assert c.get(f"/api/datasets/{id}/meta").status_code == 410
+    assert c.get(f"/api/datasets/{id}/markers").status_code == 410
+    assert markers.read_store(table) is None  # nothing written
+
+
+def test_leftovers_of_a_dead_write(tmp_path: Path) -> None:
+    import os
+    import time
+
+    from test_datasets import tiny
+
+    tiny(tmp_path / "tiny.h5ad")
+    fp = inspect_path(tmp_path / "tiny.h5ad")
+    r = convert_anndata(
+        tmp_path / "tiny.h5ad", fp, tmp_path / "cache", ConvertOptions(), lambda s, f: None
+    )
+    table = r.store / "tables" / TABLE
+    canopy_g = table / "uns" / "canopy"
+    shutil.rmtree(canopy_g / "markers")
+    consolidate(table)
+    consolidate(r.store)
+    m = json.loads((r.store / "manifest.json").read_text())
+    m["contract_version"] = "0.2.0"
+    (r.store / "manifest.json").write_text(json.dumps(m))
+    # a write that died: its hidden folder does not make the store invalid
+    zarr.open_group(canopy_g / ".markers-tmp-dead", mode="w", zarr_format=3).create_group("markers")
+    rep = validate_store(r.store)
+    assert rep.ok, rep.errors
+    # an incomplete markers folder (no zarr.json), young: left alone and logged; old: replaced
+    (canopy_g / "markers").mkdir()
+    (canopy_g / "markers" / "junk").write_text("x")
+    assert markers.add_to_store(table, []) is False
+    old = time.time() - 2 * markers.STALE_S
+    os.utime(canopy_g / "markers", (old, old))
+    os.utime(canopy_g / ".markers-tmp-dead", (old, old))
+    assert markers.add_to_store(table, []) is True
+    assert markers.read_store(table) == []
+    assert not (canopy_g / ".markers-tmp-dead").exists()
+
+
+def test_the_validator_checks_depth_ranks_and_each_result(tmp_path: Path, demo_file: Path) -> None:
+    fp = inspect_path(demo_file)
+    r = convert_anndata(demo_file, fp, tmp_path / "cache", ConvertOptions(), lambda s, f: None)
+    g = zarr.open_group(
+        r.store / "tables" / TABLE / "uns" / "canopy" / "markers", mode="a", use_consolidated=False
+    )
+    # result 0: ranks out of order; result 1: genes of the wrong depth; result 2 untouched
+    ranks = np.asarray(g["0"]["ranks"][...])
+    ranks[0, :2] = [5, 3]
+    g["0"]["ranks"][...] = ranks
+    del g["1"]["genes"]
+    g["1"].create_array("genes", data=np.zeros((13, 5), dtype=np.int32))
+    errors = validate_store(r.store).errors
+    assert any("markers/0" in e and "ranks must increase" in e for e in errors), errors
+    assert any("markers/1" in e and "shape groups × 100" in e for e in errors), errors
+    assert not any("markers/2" in e for e in errors), errors
+
+
+def test_a_0_3_store_must_list_its_markers_in_the_consolidated_metadata(tmp_path: Path) -> None:
+    from test_datasets import tiny
+
+    tiny(tmp_path / "tiny.h5ad")
+    fp = inspect_path(tmp_path / "tiny.h5ad")
+    r = convert_anndata(
+        tmp_path / "tiny.h5ad", fp, tmp_path / "cache", ConvertOptions(), lambda s, f: None
+    )
+    table = r.store / "tables" / TABLE
+    shutil.rmtree(table / "uns" / "canopy" / "markers")
+    consolidate(table)
+    consolidate(r.store)
+    assert markers.add_to_store(table, []) is True  # added late, outside consolidated metadata
+    rep = validate_store(r.store)
+    assert not rep.ok and any("consolidated metadata is stale" in e for e in rep.errors)

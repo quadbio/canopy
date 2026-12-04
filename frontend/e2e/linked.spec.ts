@@ -34,6 +34,9 @@ test('two datasets opened linked share settings, legend, zoom; the embedding sta
   const legend = page.getByTestId('legend');
   await expect(legend).toHaveCount(1);
   await expect(legend).toContainText('celltype_harmonized');
+  // folded at first: a group's legend lies over several views (owner, review I345)
+  await expect(legend.locator('.legend-row')).toHaveCount(0);
+  await legend.locator('.legend-toggle').click();
   await expect(legend.locator('.legend-row')).toHaveCount(29);
   await expect(legend.locator('.legend-row').filter({ hasText: 'Allantois' })).toContainText('1,358');
   await expect(page.getByTestId('colours-regenerated')).toHaveCount(0);
@@ -73,7 +76,7 @@ test('two datasets opened linked share settings, legend, zoom; the embedding sta
   const z = async (k: number) => Number(await cells.nth(k).getAttribute('data-zoom'));
   const [a0, b0] = [await z(0), await z(1)];
   const box = (await cells.nth(1).boundingBox())!;
-  // left of centre: the group's legend lies over the right of this view (issue #5)
+  // left of centre: the group's legend (open here) lies over the right of this view (issue #5)
   await page.mouse.move(box.x + box.width / 4, box.y + box.height / 2);
   await page.mouse.wheel(0, -400);
   await expect.poll(() => z(1)).toBeGreaterThan(b0 + 0.5);
@@ -177,6 +180,7 @@ test('a dataset without the shared column shows its cells as NA', async ({ page 
   // coloured by the column most of them have (B-M5); the third lacks it: NA, said in the legend
   await expect(page.getByTestId('legend')).toContainText('celltype_harmonized');
   await expect(cells.nth(2).getByTestId('view-caption')).toContainText('NA');
+  await page.getByTestId('legend').locator('.legend-toggle').click(); // folded at first (review I345)
   await expect(page.getByTestId('legend-na')).toContainText('8,000 cells (1 dataset');
   await expect(page.getByTestId('legend')).toHaveCount(1);
   await page.waitForTimeout(300);

@@ -289,7 +289,8 @@ converts again).
 genes saved by scanpy's `rank_genes_groups`. Copies converted before are kept: the first time a
 dataset's markers are looked at, the server reads them from the source file and adds them to
 its copy once (`markers_written` in the log; a copy it cannot write to is logged as
-`markers_write_failed` and its markers are read from the file each time). Nothing is converted
+`markers_write_failed` and its markers are read from the file again whenever they are not in
+the server's memory cache). Nothing is converted
 again, and an older release still reads these copies (the minor version changed, not the
 major).
 

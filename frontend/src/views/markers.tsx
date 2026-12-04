@@ -7,11 +7,17 @@ import { useState } from 'react';
 
 import { useMarkerList, useMarkerSets } from '../api/queries';
 import type { MarkerSet } from '../api/types';
+import { useWorkspace } from '../state/workspace';
 import { Field, Select } from '../ui/controls';
 
 /** The result and group chosen per view, for this page (they come back when the view is
- * selected again). */
+ * selected again); forgotten when the view closes. */
 const chosen = new Map<string, { result: number; group: string }>();
+useWorkspace.subscribe((s) => {
+  if (!chosen.size) return;
+  const open = new Set(s.views.map((v) => v.id));
+  for (const id of chosen.keys()) if (!open.has(id)) chosen.delete(id);
+});
 
 /** Results labelled by their column; the uns key is added where columns repeat. */
 export function resultLabels(results: MarkerSet[]): string[] {
@@ -27,6 +33,8 @@ export function mismatchNote(r: MarkerSet, group: string | null): string | null 
     return `“${group}” is not a category of “${r.groupby}” in this dataset (changed since the markers were computed).`;
   return null;
 }
+
+const STAT_NAMES = { scores: 'score', logfoldchanges: 'log fold change', pvals_adj: 'adjusted p-value' } as const;
 
 const fmt = {
   scores: (v: number) => v.toFixed(Math.abs(v) >= 100 ? 0 : 1),
@@ -56,6 +64,18 @@ export function MarkerFields({
   const result = results.find((r) => r.id === pick?.result) ?? results[0] ?? null;
   const group = result && pick && result.id === pick.result && result.groups.includes(pick.group) ? pick.group : (result?.groups[0] ?? null);
   const list = useMarkerList(datasetId, table, version, result?.id ?? null, group);
+  if (sets.error)
+    // not "no markers": the section says so and can try again (review I345 CX-M4)
+    return (
+      <Field label="Markers">
+        <p className="error small" role="status" data-testid="markers-error">
+          Marker genes could not be read ({String(sets.error.message)}).{' '}
+          <button className="link" onClick={() => void sets.refetch()}>
+            Retry
+          </button>
+        </p>
+      </Field>
+    );
   if (!results.length || !result) return null;
   const choose = (next: { result: number; group: string }) => {
     chosen.set(viewId, next);
@@ -125,20 +145,23 @@ export function MarkerFields({
               </p>
             )}
             <ol className="marker-list" data-testid="marker-list" aria-label={`Marker genes of ${group}`}>
-              {list.data.genes.map((g, i) => (
-                <li key={g.name}>
+              {list.data.genes.map((g) => (
+                <li key={`${g.rank}:${g.name}`}>
                   <button
                     className={`marker-row${g.name === current ? ' on' : ''}`}
                     onClick={() => onPick(g.name)}
                     aria-pressed={g.name === current}
                     title={`Colour by ${g.label}`}
                   >
-                    <span className="marker-rank">{i + 1}</span>
+                    <span className="marker-rank" title="Rank in the result">
+                      {g.rank}
+                    </span>
                     <span className="marker-name">{g.label}</span>
                     <span className="marker-stats">
                       {(['scores', 'logfoldchanges', 'pvals_adj'] as const).map((f) =>
                         g.values[f] !== undefined && g.values[f] !== null ? (
-                          <span key={f} title={{ scores: 'score', logfoldchanges: 'log fold change', pvals_adj: 'adjusted p-value' }[f]}>
+                          <span key={f} title={STAT_NAMES[f]}>
+                            <span className="sr-only">{STAT_NAMES[f]} </span>
                             {fmt[f](g.values[f]!)}
                           </span>
                         ) : null,
@@ -150,8 +173,9 @@ export function MarkerFields({
             </ol>
             {list.data.skipped > 0 && (
               <p className="muted small" data-testid="marker-skipped">
-                {list.data.skipped} of the top genes {list.data.skipped === 1 ? 'is' : 'are'} not among this dataset’s genes
-                and {list.data.skipped === 1 ? 'is' : 'are'} left out.
+                {list.data.skipped} {list.data.skipped === 1 ? 'gene' : 'genes'} ranked above the last one listed{' '}
+                {list.data.skipped === 1 ? 'is' : 'are'} not among this dataset’s genes and left out (their ranks are
+                skipped).
               </p>
             )}
           </>

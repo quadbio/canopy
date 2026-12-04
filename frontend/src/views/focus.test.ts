@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { FOCUS_SHARE, focusCells, gridCells, type OrthoState, tileCells, viewCells } from './layout';
-import { atZoom, fitLayout, type FitLayout, linkedStates } from './panels';
+import { atZoom, fitLayout, type FitLayout, linkedStates, panelScale, relinkResized } from './panels';
 
 describe('focusCells', () => {
   it('gives the focused tile the left 75 % at full height, the others the right 25 %', () => {
@@ -89,5 +89,50 @@ describe('members at their tile scales', () => {
     const plain = { ...l, scales: undefined };
     const f = fitLayout(plain);
     expect(f.small.zoom).toBe(f.big.zoom);
+  });
+});
+
+describe('review I345', () => {
+  it('scales come from panels: a split focused member against a small one', () => {
+    // the focused member split into 4 panels (2 × 2 in 800 × 800): each panel 400 × 400; a
+    // small member's single panel of 200 × 200 is half of a panel, not a quarter of the tile
+    expect(panelScale({ width: 200, height: 200 }, { width: 400, height: 400 })).toBeCloseTo(0.5);
+    expect(panelScale({ width: 900, height: 900 }, { width: 400, height: 400 })).toBe(1);
+  });
+
+  it('a move from a small tile reaches the large one by the same distance in data', () => {
+    const l = layout(['big', 'small'], [{ width: 800, height: 800 }, { width: 200, height: 200 }], [1, 0.25]);
+    const f = fitLayout(l);
+    const next: OrthoState = { target: [f.small.target[0] - 7, f.small.target[1] + 2, 0], zoom: f.small.zoom + 0.5 };
+    const out = linkedStates('pan+zoom', 'small', next, { ...f }, f, { big: 1, small: 0.25 });
+    expect(out.big.target[0]).toBeCloseTo(f.big.target[0] - 7);
+    expect(out.big.target[1]).toBeCloseTo(f.big.target[1] + 2);
+    expect(out.big.zoom).toBeCloseTo(f.big.zoom + 0.5);
+  });
+
+  it('after the tiles change size, members follow the largest and show its region', () => {
+    // before: two equal tiles, panned by the user; after: one focused (800), one small (200)
+    const before = { a: { width: 400, height: 400 }, b: { width: 400, height: 400 } };
+    const after = layout(['a', 'b'], [{ width: 800, height: 800 }, { width: 200, height: 200 }], [1, 0.25]);
+    const fits = fitLayout(after);
+    const moved = { a: { target: [30, -10, 0], zoom: 3 }, b: { target: [30, -10, 0], zoom: 3 } } as Record<string, OrthoState>;
+    const out = relinkResized([{ ...after, scaleKey: 'umap' }], moved, before, fits);
+    // a: kept, zoom scaled with its tile (twice as large: one step)
+    expect(out.a.target).toEqual([30, -10, 0]);
+    expect(out.a.zoom).toBeCloseTo(4);
+    // b: the same place in data, at its scale relative to a
+    expect(out.b.target[0]).toBeCloseTo(30);
+    expect(out.b.target[1]).toBeCloseTo(-10);
+    expect(out.b.zoom - out.a.zoom).toBeCloseTo(Math.log2(0.25));
+  });
+
+  it('classes of different coordinates are re-linked each to its own largest member', () => {
+    const umap = { ...layout(['u'], [{ width: 800, height: 800 }], [1]), scaleKey: 'umap' };
+    const space = { ...layout(['s'], [{ width: 200, height: 200 }], [0.25]), scaleKey: 'spatial' };
+    const fits = { ...fitLayout(umap), ...fitLayout(space) };
+    const cur = { u: { target: [1, 1, 0], zoom: 2 }, s: { target: [5, 5, 0], zoom: 1 } } as Record<string, OrthoState>;
+    const out = relinkResized([umap, space], cur, { u: { width: 400, height: 400 }, s: { width: 400, height: 400 } }, fits);
+    expect(out.s.target).toEqual([5, 5, 0]); // its own reference: not moved to the UMAP's place
+    expect(out.s.zoom).toBeCloseTo(0); // half the size: one step out
   });
 });

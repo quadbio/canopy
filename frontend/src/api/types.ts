@@ -104,6 +104,7 @@ export interface MarkerSets {
 export interface MarkerGene {
   name: string; // the gene list's name (what colouring takes)
   label: string; // the readable symbol
+  rank: number; // its rank in the result (1 = best; genes left out leave gaps)
   values: Record<string, number | null>;
 }
 
@@ -111,7 +112,7 @@ export interface MarkerList {
   result: number;
   group: string;
   genes: MarkerGene[];
-  skipped: number; // top genes of the group not in the dataset's genes
+  skipped: number; // genes ranked above the last one listed that are not in the dataset's genes
 }
 
 export interface ObsLevels {

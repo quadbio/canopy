@@ -157,7 +157,7 @@ def validate_store(store: Path, deep: bool = False) -> Report:
             if not el.transforms:
                 rep.warn(f"{kind}/{name}", "no transforms: element cannot be placed")
 
-    _check(rep, "store", lambda: _root_consolidated(rep, store, root))
+    _check(rep, "store", lambda: _root_consolidated(rep, store, root, m.minor))
     for name, t in m.tables.items():
         _check(rep, f"tables/{name}", lambda: _table(rep, root, m, t, deep, name))  # noqa: B023
     for name, img in m.images.items():
@@ -258,25 +258,39 @@ def _members(group: zarr.Group) -> set[str]:
         return {path for path, _ in group.members(max_depth=None)}
 
 
+def _disk_nodes(path: Path) -> set[str]:
+    """Every zarr node under `path` as it is on disk (a folder with `zarr.json`), relative to
+    it. Not zarr's own listing: a consolidated subgroup answers from its consolidated
+    metadata even when opened without it, which would hide nodes added later."""
+    return {
+        p.parent.relative_to(path).as_posix() for p in path.rglob("zarr.json") if p.parent != path
+    }
+
+
 _LATE = "uns/canopy/markers"
 
 
-def _same_members(on_disk: set[str], listed: set[str]) -> tuple[bool, list[str]]:
+_TMP = "/.markers-tmp-"
+
+
+def _same_members(on_disk: set[str], listed: set[str], minor: int) -> tuple[bool, list[str]]:
     """Consolidated metadata against the nodes on disk. Marker groups the server added to a
-    store converted before contract 0.3 are left out of the consolidated metadata on purpose
-    (SPEC §4.7): they are not counted when the consolidated metadata does not list them."""
-    late = {p for p in on_disk - listed if f"/{_LATE}/" in f"/{p}/"}
-    diff = sorted((on_disk - late) ^ listed)
+    store converted before contract 0.3 (`minor` < 3) are left out of the consolidated metadata
+    on purpose (SPEC §4.7): they are not counted when it does not list them. A 0.3 store has
+    them in it. Folders of a marker write that died (`.markers-tmp-*`) are never counted."""
+    tmp = {p for p in on_disk if _TMP in f"/{p}"}
+    late = {p for p in on_disk - listed if f"/{_LATE}/" in f"/{p}/"} if minor < 3 else set[str]()
+    diff = sorted((on_disk - late - tmp) ^ listed)
     return not diff, diff[:5]
 
 
-def _root_consolidated(rep: Report, store: Path, root: zarr.Group) -> None:
+def _root_consolidated(rep: Report, store: Path, root: zarr.Group, minor: int) -> None:
     try:
         cons = zarr.open_group(store, mode="r", use_consolidated=True)
     except ValueError:
         rep.error("store", "root consolidated metadata missing")
         return
-    same, diff = _same_members(_members(root), _members(cons))
+    same, diff = _same_members(_disk_nodes(store), _members(cons), minor)
     if not same:
         rep.error("store", f"root consolidated metadata is stale (e.g. {diff})")
 
@@ -324,7 +338,8 @@ def _table(
 
     try:
         consolidated = zarr.open_group(root.store, path=t.path, mode="r", use_consolidated=True)
-        if not _same_members(_members(g), _members(consolidated))[0]:
+        on_disk = _disk_nodes(Path(str(root.store.root)) / t.path)  # type: ignore[attr-defined]
+        if not _same_members(on_disk, _members(consolidated), m.minor)[0]:
             rep.error(w, "consolidated metadata is stale (re-consolidate after writing)")
     except ValueError:
         rep.error(w, "consolidated metadata missing")
@@ -387,7 +402,6 @@ def _table(
     )
     if sorted(t.downsample) != expected:
         rep.error(w, f"downsample sizes {t.downsample} != expected {expected}")
-    _markers(rep, w, root, m, t)
     want_ds = "int32" if t.n_obs < 2**31 else "int64"
     for n in t.downsample:
         a = _arr(root, f"{t.path}/uns/canopy/downsample/{n}")
@@ -397,39 +411,72 @@ def _table(
             v = np.asarray(a[:])
             if np.any(np.diff(v) <= 0) or v[0] < 0 or v[-1] >= t.n_obs:
                 rep.error(w, f"downsample/{n} must be strictly increasing cell indices")
+    _markers(rep, w, root, m, t)
 
 
 def _markers(rep: Report, w: str, root: zarr.Group, m: Manifest, t: TableEntry) -> None:
     """`uns/canopy/markers` (§4.7): required from contract 0.3 on (empty: none in the source);
-    when present, one group per result with `genes` and its fields, groups × depth."""
+    when present, at most MAX_RESULTS results, each with `genes` and `ranks` (int32, groups ×
+    MARKER_DEPTH, at most MAX_GROUPS groups) and its fields (float32, the same shape). Each
+    result is checked on its own, so one broken result does not hide the others."""
+    from canopy.data.markers import MARKER_DEPTH, MAX_GROUPS, MAX_RESULTS
+
     try:
         g = _grp(root, f"{t.path}/{_LATE}")
     except KeyError:
         if m.minor >= 3:
             rep.error(w, "uns/canopy/markers missing (contract 0.3: empty when there are none)")
         return
-    n = int(_attrs(g).get("canopy", {}).get("markers", -1))
-    if n < 0:
-        rep.error(w, "uns/canopy/markers needs attributes canopy.markers (number of results)")
+    a0 = _attrs(g).get("canopy")
+    n = a0.get("markers", -1) if isinstance(a0, dict) else -1
+    if not isinstance(n, int) or n < 0 or n > MAX_RESULTS:
+        rep.error(w, f"uns/canopy/markers needs canopy.markers: 0 to {MAX_RESULTS} results")
         return
     for k in range(n):
-        rg = _grp(g, str(k))
-        a = _attrs(rg).get("canopy", {})
-        groups = a.get("groups")
-        if not isinstance(groups, list) or not a.get("groupby") or not a.get("key"):
-            rep.error(w, f"markers/{k}: attributes key, groupby and groups needed")
-            continue
-        genes = _arr(rg, "genes")
-        if _dtype(genes) != "int32" or genes.ndim != 2 or genes.shape[0] != len(groups):
-            rep.error(w, f"markers/{k}/genes must be int32, one row per group")
-            continue
-        v = np.asarray(genes[...])
-        if v.size and (v.max() >= t.n_vars or v.min() < -1):
-            rep.error(w, f"markers/{k}/genes must be var positions (or -1)")
-        for f in a.get("fields", []):
-            arr = _arr(rg, f)
-            if _dtype(arr) != "float32" or tuple(arr.shape) != tuple(genes.shape):
-                rep.error(w, f"markers/{k}/{f} must be float32 with the shape of genes")
+        try:
+            _marker_result(rep, f"{w} markers/{k}", _grp(g, str(k)), t, MARKER_DEPTH, MAX_GROUPS)
+        except KeyError as e:
+            rep.error(w, f"markers/{k}: missing node {e}")
+        except Exception as e:  # noqa: BLE001 - report, keep checking the other results
+            rep.error(w, f"markers/{k}: {type(e).__name__}: {e}")
+
+
+def _marker_result(
+    rep: Report, w: str, rg: zarr.Group, t: TableEntry, depth: int, max_groups: int
+) -> None:
+    a = _attrs(rg).get("canopy")
+    if not isinstance(a, dict):
+        rep.error(w, "attribute canopy missing")
+        return
+    groups = a.get("groups")
+    if not isinstance(groups, list) or not a.get("groupby") or not a.get("key"):
+        rep.error(w, "attributes key, groupby and groups needed")
+        return
+    if not 0 < len(groups) <= max_groups:
+        rep.error(w, f"1 to {max_groups} groups needed")
+        return
+    shape = (len(groups), depth)
+    genes, ranks = _arr(rg, "genes"), _arr(rg, "ranks")
+    for name, arr in (("genes", genes), ("ranks", ranks)):
+        if _dtype(arr) != "int32" or tuple(arr.shape) != shape:
+            rep.error(w, f"{name} must be int32 of shape groups × {depth}")
+            return
+    gv, rv = np.asarray(genes[...]), np.asarray(ranks[...])
+    if gv.max(initial=-1) >= t.n_vars or gv.min(initial=-1) < -1:
+        rep.error(w, "genes must be var positions (or -1)")
+    present = gv >= 0
+    # -1 only after the last gene of a row; ranks increasing where there is a gene, 0 after
+    if np.any(present[:, 1:] & ~present[:, :-1]):
+        rep.error(w, "genes: -1 only after the last gene of a group")
+    if np.any(present & (rv < 1)) or np.any(~present & (rv != 0)):
+        rep.error(w, "ranks must be 1 or more where there is a gene, 0 after")
+    masked = np.where(present, rv, np.iinfo(np.int32).max)
+    if np.any(np.diff(masked, axis=1)[present[:, 1:]] <= 0):
+        rep.error(w, "ranks must increase along each group")
+    for f in a.get("fields", []):
+        arr = _arr(rg, f)
+        if _dtype(arr) != "float32" or tuple(arr.shape) != shape:
+            rep.error(w, f"{f} must be float32 with the shape of genes")
 
 
 def _csc_rows(rep: Report, w: str, indices: zarr.Array[Any], ip: np.ndarray, n_obs: int) -> None:

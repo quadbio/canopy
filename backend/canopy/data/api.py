@@ -922,6 +922,7 @@ class MarkersReply(BaseModel):
 class MarkerGene(BaseModel):
     name: str  # the gene's name in the gene list (var index made unique): what colouring takes
     label: str  # its readable symbol when the index holds ids
+    rank: int  # its rank in the result (1 = best; genes left out leave gaps)
     values: dict[str, float | None]  # per field (None: missing)
 
 
@@ -929,18 +930,19 @@ class MarkerList(BaseModel):
     result: int
     group: str
     genes: list[MarkerGene]
-    skipped: int  # top genes of this group not in the dataset's genes (e.g. only in raw)
+    skipped: int  # genes ranked above the last one listed that are not in the dataset's genes
 
 
 MARKERS_SHOWN = 50  # genes listed per group (owner)
 
 
 def _marker_results(
-    request: Request, row: Row, fp: Fingerprint, path: Path, tname: str | None
+    request: Request, row: Row, fp: Fingerprint, path: Path, tname: str | None, info: AnnDataInfo
 ) -> list[markers.MarkerResult]:
     """The table's marker results, genes placed in the var served. A converted store keeps them
-    (contract 0.3); a store converted before gets them once, read from the source file. Without
-    a store they are read from the file (and kept in the array cache)."""
+    (contract 0.3); a store converted before gets them once, read from the source file (when
+    the file is gone: none, nothing written). Without a store they are read from the file.
+    Kept in the array cache; the read reserves its peak memory (503 `memory_busy` beyond it)."""
     _, cache = _state(request)
     st = store_table(cache.cache_dir, fp, tname)
     log = get_logger("canopy.markers")
@@ -950,42 +952,70 @@ def _marker_results(
             stored = markers.read_store(st.path)
             if stored is not None:
                 return stored
+            if not path.exists():
+                # served from its converted copy; the original is not there to read from
+                log.warning("markers_source_missing", dataset_id=row.id)
+                return []
         var_index = _with_source(
             request, row, fp, path, tname, lambda src: [str(x) for x in src.var().index]
         )
         found: list[markers.MarkerResult] = _with_source(
-            request, row, fp, path, tname, lambda src: src.marker_results(var_index), original=True
+            request,
+            row,
+            fp,
+            path,
+            tname,
+            lambda src: src.marker_results(var_index),
+            original=st is not None,
         )
         if st is not None:
             try:
                 wrote = markers.add_to_store(st.path, found)
                 log.info("markers_written", dataset_id=row.id, results=len(found), wrote=wrote)
             except OSError as e:
-                # served from the file all the same; tried again after a restart
+                # served from the file all the same (read again on the next cache miss)
                 log.warning("markers_write_failed", dataset_id=row.id, errno=e.errno)
         return found
 
     def size(rs: list[markers.MarkerResult]) -> int:
-        return 4096 + sum(r.genes.nbytes * (1 + len(r.values)) for r in rs)
+        return 4096 + sum(r.genes.nbytes * (2 + len(r.values)) + 64 * len(r.groups) for r in rs)
 
-    return cache.array(
-        (str(row.version), str(tname), "markers", _store_mark(request, fp, tname)),
-        load,
-        size,
-        what="markers",
-        dataset_id=row.id,
+    try:
+        return cache.array(
+            (str(row.version), str(tname), "markers", _store_mark(request, fp, tname)),
+            load,
+            size,
+            reserve=markers.read_bytes_estimate(info.n_vars),
+            what="markers",
+            dataset_id=row.id,
+        )
+    except MemoryBusyError as e:
+        raise ApiError(
+            503, "memory_busy", "The server is short of memory right now; try again soon."
+        ) from e
+
+
+def _json_reply(request: Request, model: BaseModel, etag: str) -> Response:
+    return Response(
+        content=model.model_dump_json(),
+        media_type="application/json",
+        headers={"etag": etag, "cache-control": "private, no-cache"},
     )
 
 
-@router.get("/{id}/markers")
-def marker_sets(request: Request, id: str, table: TableQ = None) -> MarkersReply:
+@router.get("/{id}/markers", response_model=MarkersReply)
+def marker_sets(request: Request, id: str, table: TableQ = None) -> Response:
     """Marker results of a table, each with its groups and how its groupby column matches the
     table's obs (a result computed before the column or its categories changed)."""
     row, fp, path = _dataset(request, id)
     tname, info = _table(fp, table)
+    etag = _etag([str(row.version), str(tname), "markers", _store_mark(request, fp, tname)])
+    if (r304 := _not_modified(request, etag)) is not None:
+        return r304
     if info.layout != "current":
-        return MarkersReply(available=False, reason="legacy_layout", results=[])
-    results = _marker_results(request, row, fp, path, tname)
+        reply = MarkersReply(available=False, reason="legacy_layout", results=[])
+        return _json_reply(request, reply, etag)
+    results = _marker_results(request, row, fp, path, tname, info)
     served = _effective(request, fp, info, tname)
     columns = {c.name: c.kind for c in served.obs.columns}
     out: list[MarkerSet] = []
@@ -993,16 +1023,23 @@ def marker_sets(request: Request, id: str, table: TableQ = None) -> MarkersReply
         kind = columns.get(r.groupby)
         missing: list[str] = []
         status = "missing" if kind is None else "other"
+        labels: list[str] | None = None
         if kind == "categorical":
 
             def column(src: Source, c: str = r.groupby) -> ColumnMeta:
                 return src.column_meta(c)
 
-            meta = _with_source(request, row, fp, path, tname, column)
-            if meta.categories is not None:
-                status = "categories"
-                cats = set(meta.categories)
-                missing = [g for g in r.groups if g not in cats]
+            labels = _with_source(request, row, fp, path, tname, column).categories
+        elif kind == "string":
+            # text columns: their distinct values (as Colour by lists them)
+            try:
+                labels = _obs_values(request, row, fp, path, tname, r.groupby).categories
+            except ApiError:  # too many different values to list: not checked
+                labels = None
+        if labels is not None:
+            status = "categories"
+            have = set(labels)
+            missing = [g for g in r.groups if g not in have]
         out.append(
             MarkerSet(
                 id=k,
@@ -1016,14 +1053,14 @@ def marker_sets(request: Request, id: str, table: TableQ = None) -> MarkersReply
                 missing_groups=missing,
             )
         )
-    return MarkersReply(available=True, results=out)
+    return _json_reply(request, MarkersReply(available=True, results=out), etag)
 
 
 def _finite(v: float) -> float | None:
     return float(v) if np.isfinite(v) else None
 
 
-@router.get("/{id}/markers/{result}")
+@router.get("/{id}/markers/{result}", response_model=MarkerList)
 def marker_list(
     request: Request,
     id: str,
@@ -1031,13 +1068,21 @@ def marker_list(
     group: NameQ,
     table: TableQ = None,
     n: Annotated[int, Query(ge=1, le=markers.MARKER_DEPTH)] = MARKERS_SHOWN,
-) -> MarkerList:
-    """The top `n` marker genes of one group, best first, with their statistics."""
+) -> Response:
+    """The top `n` marker genes of one group, best first, with their rank in the result and
+    their statistics; `skipped`: genes ranked above the last one listed that are not in the
+    dataset's genes."""
     row, fp, path = _dataset(request, id)
     tname, info = _table(fp, table)
+    etag = _etag(
+        [str(row.version), str(tname), "markers", _store_mark(request, fp, tname)]
+        + [str(result), group, str(n)]
+    )
+    if (r304 := _not_modified(request, etag)) is not None:
+        return r304
     if info.layout != "current":
         raise ApiError(404, "unknown_marker_result", "No marker results in this dataset.")
-    results = _marker_results(request, row, fp, path, tname)
+    results = _marker_results(request, row, fp, path, tname, info)
     if not 0 <= result < len(results):
         raise ApiError(404, "unknown_marker_result", "No such marker result.")
     r = results[result]
@@ -1060,17 +1105,21 @@ def marker_list(
         ),
     )
     out: list[MarkerGene] = []
+    last_rank = 0
     for j, pos in enumerate(r.genes[g][:n]):
         if pos < 0 or pos >= len(found.names):
             break
         name = found.names[int(pos)]
         label = (found.symbols[int(pos)] if found.symbols else None) or name
+        last_rank = int(r.ranks[g, j])
         out.append(
             MarkerGene(
                 name=name,
                 label=label,
+                rank=last_rank,
                 values={f: _finite(float(v[g, j])) for f, v in r.values.items()},
             )
         )
-    skipped = r.skipped[g] if g < len(r.skipped) else 0
-    return MarkerList(result=result, group=group, genes=out, skipped=skipped)
+    # the ranks of genes left out are the gaps up to the last gene listed
+    reply = MarkerList(result=result, group=group, genes=out, skipped=max(0, last_rank - len(out)))
+    return _json_reply(request, reply, etag)

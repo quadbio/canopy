@@ -99,13 +99,16 @@ colours are used only when they agree across the datasets.
 - **Focus on a member.** When all views are members of the one group, a member can be focused
   (ADR 0010: left 75 %, the others beside it). Members of different tile sizes cannot share one
   zoom and still show the same region, so each member's layout carries its tile's scale
-  relative to the focused tile (`FitLayout.scales`, `min(w/W, h/H)`, at most 1): fitted "at one
+  relative to the focused member's first panel (`FitLayout.scales`, `panelScale`:
+  `min(w/W, h/H)` of panel rectangles, at most 1; from panels, not tiles, so a member split into
+  panels compares panel to panel: review I345): fitted "at one
   scale", a member's zoom is the shared zoom plus log2 of its scale (`fitLayout`, `atZoom`), and
   a move is followed by the same distance in data rather than on screen (`linkedStates` with
   scales), so every member of the same coordinates shows the region the moved one shows. When
   the tiles change size after the user moved the group (focus, unfocus, a resized window), the
   members are fitted again for their new tiles and follow the largest member of their
-  coordinates, its zoom kept and scaled with its tile. Without focus every scale is 1: nothing
+  coordinates, its zoom kept and scaled with its tile (`relinkResized` in `panels.ts`, unit
+  tested). The group's legend starts folded when it shows more than one view (owner, R12). Without focus every scale is 1: nothing
   changes. Unlocked members are resized each on its own.
 
 ## Evidence

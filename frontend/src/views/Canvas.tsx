@@ -35,7 +35,7 @@ import { type Cell, type Insets, type OrthoState, resizeView, tileCells } from '
 import { mergeLegends } from './linked';
 import { allowances, BudgetTuner, snappedExtent, useLod, visibleShare } from './lod';
 import { useViewOutputs } from './outputs';
-import { atZoom, type FitLayout, fitLayout, linkedStates, panelRects } from './panels';
+import { atZoom, type FitLayout, fitLayout, linkedStates, panelRects, panelScale, relinkResized } from './panels';
 import { memberTitle, sharedPrefix } from './titles';
 import { type Bounds, type Link, ownerOf, panelKey, panelsOf, type ViewOutput, viewType } from './registry';
 import { type Polygon, useSelection } from './selection';
@@ -85,20 +85,22 @@ function legendStrip(spec: ViewSpec, cell: Cell, out: ViewOutput | undefined): n
   return folded ? 0 : LEGEND_SPACE;
 }
 
-/** `scale`: the cell's size relative to the focused member of a linked group (FitLayout.scales). */
-function layoutOf(spec: ViewSpec, cell: Cell, out: ViewOutput | undefined, scale = 1): Layout {
+/** `ref`: the focused member's first panel in a linked group: every panel's scale is its size
+ * relative to it (FitLayout.scales). */
+function layoutOf(spec: ViewSpec, cell: Cell, out: ViewOutput | undefined, ref?: Cell): Layout {
   const all = panelsOf(out);
   // a small tile beside a focused view shows its first panel only (issue #3)
   const panels = cell.minor && all.length > 1 ? all.slice(0, 1) : all;
   const right = legendStrip(spec, cell, out);
   const many = panels.length > 1;
+  const rects = panelRects(panels.length, cell, { top: TITLE_ROW, right });
   return {
     cell,
     unit: spec.group ?? spec.id,
     scaleKey: out?.scaleKey ?? spec.id,
     free: !!spec.group && spec.params.unlocked === true,
     keys: panels.map((p) => panelKey(spec.id, p.id)),
-    rects: panelRects(panels.length, cell, { top: TITLE_ROW, right }),
+    rects,
     fitInsets: withMargins(many ? { top: PANEL_TITLE } : { top: TITLE_ROW, right }, out?.margins),
     link: out?.link ?? 'pan+zoom',
     sameScale: out?.sameScale ?? true,
@@ -107,7 +109,7 @@ function layoutOf(spec: ViewSpec, cell: Cell, out: ViewOutput | undefined, scale
     bounds: panels.map((p) => p.bounds),
     titles: panels.map((p) => p.title),
     fitKey: out?.fitKey,
-    scales: panels.map(() => scale),
+    scales: rects.map((rc) => (ref ? panelScale(rc, ref) : 1)),
   };
 }
 
@@ -118,10 +120,6 @@ function scalesOf(...ls: Layout[]): Record<string, number> {
   return out;
 }
 
-/** A member's tile scale: its size relative to the focused member's tile, at most 1. */
-function tileScale(cell: Cell, focused: Cell): number {
-  return Math.min(1, cell.width / Math.max(focused.width, 1), cell.height / Math.max(focused.height, 1));
-}
 
 /** The layouts of a linked group's views as one: their panels linked (pan and zoom), and fitted
  * together at one scale. */
@@ -699,9 +697,10 @@ function LassoOverlay({
 }
 
 /** A linked group's tile: its title row (fit, close) and its legend; its views are drawn in
- * the cells below. The legend lies over the views below their title rows (their buttons stay
- * free), at the right of the focused view while one is (`legendRight`: pixels from the tile's
- * right edge to that view's; issue #3), above the views. */
+ * the cells below. The legend lies over the views, above them, below the first row's title
+ * rows, at the right of the focused view while one is (`legendRight`: pixels from the tile's
+ * right edge to that view's; issue #3). It starts folded when the group shows more than one
+ * view (owner, review I345: unfolded it covers lower rows' title rows, as over a split view). */
 const GroupTile = memo(function GroupTile({
   group,
   first,
@@ -782,7 +781,7 @@ const GroupTile = memo(function GroupTile({
           }}
         >
           <ErrorBoundary scope="view" fallback={() => null}>
-            <t.Legend spec={first} output={output} compact={compact} folded={compact} />
+            <t.Legend spec={first} output={output} compact={compact} folded={compact || n > 1} />
           </ErrorBoundary>
         </div>
       )}
@@ -951,10 +950,10 @@ export function Canvas() {
   const selections = useSelection((s) => s.selections);
   const setSelection = useSelection((s) => s.set);
   const layouts = useMemo(() => {
-    // a focused member of a linked group: the members' tile scales relative to its tile
+    // a focused member of a linked group: the members' panel scales relative to its first panel
     const fi = focus === null ? -1 : views.findIndex((v) => v.id === focus);
-    const big = fi >= 0 && views[fi].group ? cells[fi] : undefined;
-    return views.map((v, i) => (cells[i] ? layoutOf(v, cells[i], outputs[v.id], big && v.group ? tileScale(cells[i], big) : 1) : null));
+    const big = fi >= 0 && views[fi].group && cells[fi] ? layoutOf(views[fi], cells[fi], outputs[views[fi].id]).rects[0] : undefined;
+    return views.map((v, i) => (cells[i] ? layoutOf(v, cells[i], outputs[v.id], big && v.group ? big : undefined) : null));
   }, [views, cells, outputs, focus]);
   // Per panel: the bounds it was last fitted to, its fitted view state (linked panels follow
   // relative to it), and the rectangle and insets its view state belongs to.
@@ -1044,6 +1043,37 @@ export function Canvas() {
       const needs = new Set<Layout>();
       const resized: { key: string; rect: Cell }[] = [];
       const insetsOf = (l: Layout) => `${JSON.stringify(l.fitInsets)}|${l.sameScale}|${l.sameCoordinates}`;
+      // A split view beside a focused one showed its first panel only. When its other panels
+      // come back (Unfocus) after the user moved it, they join the first one where the user
+      // left it, instead of the whole view being fitted again (review I345 CL-M2).
+      const l0 = members[0];
+      const k0 = l0?.keys[0];
+      if (
+        user &&
+        members.length === 1 &&
+        k0 &&
+        l0.keys.length > 1 &&
+        viewStates[k0] &&
+        placed.current[k0] &&
+        l0.keys.slice(1).every((k) => !placed.current[k] && !fitted.current[k]) &&
+        (l0.fitKey !== undefined ? fittedKey.current[k0] === l0.fitKey : fitted.current[k0] === l0.bounds[0])
+      ) {
+        const fresh = fitLayout(l0);
+        Object.assign(fits.current, fresh);
+        const kept = resizeView(viewStates[k0], placed.current[k0].rect, l0.rects[0]);
+        Object.assign(
+          updates,
+          l0.link === 'none' ? { ...fresh, [k0]: kept } : linkedStates(l0.link, k0, kept, { ...fresh }, fits.current),
+        );
+        l0.keys.forEach((key, j) => {
+          if (l0.bounds[j]) {
+            fitted.current[key] = l0.bounds[j]!;
+            fittedKey.current[key] = l0.fitKey;
+          }
+          placed.current[key] = { rect: l0.rects[j], insets: insetsOf(l0) };
+        });
+        return;
+      }
       for (const l of members) {
         if (l.cell.width < 10) continue;
         const insets = insetsOf(l);
@@ -1105,24 +1135,13 @@ export function Canvas() {
         }
       }
       if (user && members.length > 1 && !needs.size && resized.length) {
-        // the group's tiles changed size (focus, a resized window) after the user moved it: the
-        // views are fitted again for their new tiles, and the views of each coordinates follow
-        // the largest of them (its zoom kept, scaled with its tile), so all show the region it
-        // shows (issue #3); views of an unlocked group are resized each on its own (below)
+        // the group's tiles changed size (focus, a resized window) after the user moved it:
+        // fitted again for their new tiles, the views of each coordinates follow the largest
+        // (issue #3; `relinkResized`); views of an unlocked group are resized each on its own
         const locked = members.filter((m) => !m.free);
         Object.assign(fits.current, fitGroup(locked));
-        const classes = new Map<string, Layout[]>();
-        for (const m of locked) classes.set(m.scaleKey, [...(classes.get(m.scaleKey) ?? []), m]);
-        for (const ls of classes.values()) {
-          const area = (m: Layout) => m.rects[0].width * m.rects[0].height;
-          const ref = ls.reduce((a, b) => (area(b) > area(a) ? b : a));
-          const k = ref.keys[0];
-          const prev = placed.current[k];
-          if (!viewStates[k] || !prev || !fits.current[k]) continue;
-          const c = combined(ls);
-          const mine = Object.fromEntries(c.keys.filter((x) => viewStates[x]).map((x) => [x, viewStates[x]]));
-          Object.assign(updates, linkedStates('pan+zoom', k, resizeView(viewStates[k], prev.rect, ref.rects[0]), mine, fits.current, scalesOf(c)));
-        }
+        const before = Object.fromEntries(Object.entries(placed.current).map(([k, p]) => [k, p.rect]));
+        Object.assign(updates, relinkResized(locked, viewStates, before, fits.current));
       }
       for (const { key, rect } of resized) {
         if (updates[key]) continue;
