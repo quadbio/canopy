@@ -107,7 +107,10 @@ export const parseRgb = (css: string) => (css.match(/\d+/g) ?? []).slice(0, 3).m
 
 export async function freshPage(page: Page) {
   await page.goto('/');
-  await page.evaluate(() => localStorage.clear());
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
   await page.reload();
 }
 

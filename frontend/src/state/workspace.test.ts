@@ -161,3 +161,43 @@ describe('settings storage', () => {
     expect(st.getItem('k')).toBe('v');
   });
 });
+
+describe('focus (issue #3)', () => {
+  const view = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    type: 'embedding',
+    datasetId: 'd',
+    table: null,
+    title: id,
+    params: {},
+    ...extra,
+  });
+
+  it('is offered for independent views (not plots below them) or the members of one group', async () => {
+    const { focusable } = await import('./workspace');
+    expect(focusable([view('a'), view('b'), view('p', { params: { follows: 'a' } })])).toEqual(['a', 'b']);
+    expect(focusable([view('a'), view('p', { params: { follows: 'a' } })])).toEqual([]); // one tile
+    expect(focusable([view('a', { group: 'g' }), view('b', { group: 'g' })])).toEqual(['a', 'b']);
+    expect(focusable([view('a', { group: 'g' }), view('b', { group: 'h' })])).toEqual([]); // two groups
+    expect(focusable([view('a', { group: 'g' }), view('b', { group: 'g' }), view('c')])).toEqual([]); // a mix
+  });
+
+  it('switches, ends with Unfocus, and ends when its view closes or one view is left', async () => {
+    const { focusedOf } = await import('./workspace');
+    const ws = useWorkspace;
+    ws.setState({ views: [view('a'), view('b'), view('c')] as never, focus: null });
+    ws.getState().setFocus('b');
+    expect(focusedOf(ws.getState())).toBe('b');
+    ws.getState().setFocus('c');
+    expect(focusedOf(ws.getState())).toBe('c');
+    ws.getState().setFocus('nope');
+    expect(ws.getState().focus).toBeNull();
+    ws.getState().setFocus('a');
+    ws.getState().removeView('a');
+    expect(ws.getState().focus).toBeNull();
+    ws.getState().setFocus('b');
+    ws.getState().removeView('c'); // one view left: no focus, and none coming back
+    expect(ws.getState().focus).toBeNull();
+    ws.getState().reset();
+  });
+});

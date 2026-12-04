@@ -270,12 +270,15 @@ test('hiding a category and changing the palette send no point data', async ({ p
   await page.waitForTimeout(300);
   const before = await uploaded();
   // hide one category: its colour leaves the plot
-  const ery = parseRgb(await legendSwatch(page, 0, 'Erythroid'));
-  const shareBefore = await colourShare(page, cell, ery, 30);
+  // Gut: a common type in the left half of the UMAP (the open legend lies over the right of the
+  // view, issue #5; Erythroid, used before, is rare: about 0.1 % of the drawn pixels)
+  const gut = parseRgb(await legendSwatch(page, 0, 'Gut'));
+  const half = { x0: 0, x1: 0.5 };
+  const shareBefore = await colourShare(page, cell, gut, 30, half);
   expect(shareBefore).toBeGreaterThan(0.002);
-  await page.getByTestId('legend').locator('.legend-item', { hasText: /^Erythroid/ }).click();
+  await page.getByTestId('legend').locator('.legend-item', { hasText: /^Gut/ }).click();
   await page.waitForTimeout(300);
-  expect(await colourShare(page, cell, ery, 30)).toBeLessThan(shareBefore / 5);
+  expect(await colourShare(page, cell, gut, 30, half)).toBeLessThan(shareBefore / 5);
   // change the palette: the colours change
   const coloursBefore = mainColours(await drawnColours(page, cell));
   await page.getByTestId('palette-select').click();

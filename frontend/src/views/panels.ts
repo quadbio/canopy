@@ -20,13 +20,16 @@ export function panelRects(n: number, cell: Cell, insets: { top: number; right: 
 
 /** View states of linked panels after `changed` moved to `next`. The others follow relative to
  * their own fitted state: zoomed by the same steps and, with 'pan+zoom', moved by the same
- * distance on screen. (With one shared scale, they simply take the same zoom.) */
+ * distance on screen. (With one shared scale, they simply take the same zoom.) `scales`: the
+ * panels' tile scales (FitLayout.scales; absent: 1): a panel at a smaller scale moves by less on
+ * screen, so that all show the same region. */
 export function linkedStates(
   link: Link,
   changed: string,
   next: OrthoState,
   current: Record<string, OrthoState>,
   fitted: Record<string, OrthoState>,
+  scales?: Record<string, number>,
 ): Record<string, OrthoState> {
   const out: Record<string, OrthoState> = { [changed]: next };
   const f0 = fitted[changed];
@@ -40,7 +43,7 @@ export function linkedStates(
     if (key === changed || !f) continue;
     const zoom = f.zoom + steps;
     if (link === 'pan+zoom') {
-      const s = 2 ** zoom;
+      const s = 2 ** zoom / ((scales?.[key] ?? 1) / (scales?.[changed] ?? 1));
       out[key] = { target: [f.target[0] + dx / s, f.target[1] + dy / s, 0], zoom };
     } else {
       out[key] = { ...st, zoom };
@@ -58,7 +61,13 @@ export interface FitLayout {
   sameCoordinates: boolean;
   flipY: boolean;
   bounds: (Bounds | null)[];
+  /** Per panel, the size of its tile relative to the largest of a focused group (issue #3;
+   * absent: 1). Fitted "at one scale", a panel's zoom is the shared zoom plus log2 of its scale,
+   * so a small tile shows the same region as the large one. */
+  scales?: number[];
 }
+
+const log2Scale = (l: FitLayout, j: number) => Math.log2(l.scales?.[j] ?? 1);
 
 /** The smallest box holding all boxes. */
 function unionOf(boxes: (Bounds | null)[]): Bounds | null {
@@ -67,14 +76,16 @@ function unionOf(boxes: (Bounds | null)[]): Bounds | null {
   return [Math.min(...b.map((x) => x[0])), Math.min(...b.map((x) => x[1])), Math.max(...b.map((x) => x[2])), Math.max(...b.map((x) => x[3]))];
 }
 
-/** A layout's panels centred on their data at a given zoom (to join others at their scale): the
- * inset shift depends on the zoom, so the target is worked out at that zoom. */
+/** A layout's panels centred on their data at a given shared zoom (to join others at their
+ * scale; each panel at that zoom plus log2 of its scale): the inset shift depends on the zoom,
+ * so the target is worked out at that zoom. */
 export function atZoom(l: FitLayout, zoom: number): Record<string, OrthoState> {
   const out: Record<string, OrthoState> = {};
-  const up = (l.fitInsets.top ?? 0) / 2 / 2 ** zoom;
   l.keys.forEach((key, j) => {
     const b = l.bounds[j];
-    if (b) out[key] = { target: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2 + (l.flipY ? -up : up), 0], zoom };
+    const z = zoom + log2Scale(l, j);
+    const up = (l.fitInsets.top ?? 0) / 2 / 2 ** z;
+    if (b) out[key] = { target: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2 + (l.flipY ? -up : up), 0], zoom: z };
   });
   return out;
 }
@@ -89,7 +100,8 @@ export function fitLayout(l: FitLayout): Record<string, OrthoState> {
   }
   const fits = l.keys.map((_, j) => (l.bounds[j] ? fitBounds(l.bounds[j]!, l.rects[j], 0.06, l.fitInsets, l.flipY) : null));
   const out: Record<string, OrthoState> = {};
-  const zooms = fits.filter((f): f is OrthoState => !!f).map((f) => f.zoom);
+  // the shared zoom, of a tile at scale 1 (a smaller tile: plus log2 of its scale)
+  const zooms = fits.flatMap((f, j) => (f ? [f.zoom - log2Scale(l, j)] : []));
   const common = l.sameScale && zooms.length > 1 ? Math.min(...zooms) : null;
   l.keys.forEach((key, j) => {
     const f = fits[j];
@@ -99,10 +111,10 @@ export function fitLayout(l: FitLayout): Record<string, OrthoState> {
       return;
     }
     // the same centre, at the shared zoom (the inset shift depends on the zoom)
+    const zoom = common + log2Scale(l, j);
     const b = l.bounds[j]!;
-    const scale = 2 ** common;
-    const up = (l.fitInsets.top ?? 0) / 2 / scale;
-    out[key] = { target: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2 + (l.flipY ? -up : up), 0], zoom: common };
+    const up = (l.fitInsets.top ?? 0) / 2 / 2 ** zoom;
+    out[key] = { target: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2 + (l.flipY ? -up : up), 0], zoom };
   });
   return out;
 }

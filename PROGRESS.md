@@ -495,3 +495,36 @@ Resume rule: read this file, then continue with the first unchecked step.
   drop targets appearing over the grip as the drag started let browsers cancel it. Now plain
   pointer events (pointer capture on the grip, the target found under the pointer, a 4 px start
   threshold, Esc cancels); also works with a pen or touch. Checked by hand in Chrome.
+- 2026-12-04 Plan for issues #3, #4, #5 (owner's decisions):
+  - #5: the legend lies over the view; opening/closing it never refits; the first fit ignores it.
+    Views split into panels fold their legend by default; plots keep their legend strip; linked
+    groups as single views.
+  - #3: Focus button per view (focused: left 75 % × full height; the others share the right
+    25 %, one column up to 4, then two; small tiles fold legends); Focus again or Unfocus in the
+    top bar ends it; closing the focused view or a mixed linked/unlinked canvas ends it; no
+    button with one view; Columns ignored and dragging off while focused; zoom kept on resize;
+    only when no view is linked or all views are in one group (then a member is focused and
+    all members show the same region, zoom by tile size); off with several groups. Kept in
+    session storage (refresh only).
+  - #4: Markers section (scanpy rank_genes_groups layout only): pick the result's groupby
+    column, then the group: top 50 genes in X (others skipped); note on mismatch with obs.
+    Off in linked groups and for pre-0.8 files. Converted copies: contract v0.3
+    `uns/canopy/markers/` (results or an empty "none" group), written by conversions and, for
+    older copies, once by the server from the source (atomic, locked). v0.3 draft needs sign-off.
+  - Release 1 = #5 + #3 (frontend); then #4. One cold review after #4 by four independent
+    reviewers: a Claude subagent, Codex, Kimi, Antigravity.
+- 2026-12-04 Issues #5 and #3 done (frontend only; ADR 0010, 0014):
+  - #5: legends lie over their views (no 250 px strip; first fit ignores the legend; folding or
+    opening never refits). Folded by default in small cells, split views and tiles beside a
+    focused view; plots keep the strip (`legendBeside`). A group's legend lies over its views
+    below their title rows (it covered the top-right member's buttons otherwise), above them.
+  - #3: Focus button per view (`focusCells`, `workspace.focusable/focusedOf/setFocus`), Unfocus in
+    the top bar, Columns disabled and dragging off while focused, minor tiles (legend folded,
+    first panel, "1 of N panels"), session storage. Group members: tile scales in `FitLayout`
+    (fit, atZoom, linkedStates by data distance), re-linking to the largest member when tiles
+    change size after the user moved the group; the group legend at the focused member's right.
+  - Tests: unit `views/focus.test.ts` + workspace focus tests (146 unit); e2e `focus.spec.ts`
+    (4 tests). Two older e2e tests adjusted to the legend over the view (wheel left of the
+    group legend; colour share measured in the left half). `browse.spec` "hiding a category…"
+    had failed since 7200316 (Erythroid's share 0.1 % after the category-order change, under the
+    0.2 % threshold): it now uses Gut. All 40 e2e tests pass.

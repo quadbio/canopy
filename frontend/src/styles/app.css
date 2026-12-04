@@ -274,6 +274,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: none;
 .legend.collapsed { min-width: 0; }
 .legend-note { margin: 0 0 var(--space-1); color: var(--warning); font-size: var(--text-xs); }
 .view-legend.compact .legend { max-width: 180px; }
+.group-legend { z-index: 2; } /* over the group's views (drawn after the tile) */
 .legend.collapsed .legend-title { margin: 0; }
 .legend-toggle { border: 0; padding: 0; background: transparent; font-weight: 600; cursor: pointer; text-align: left; }
 .legend-item {

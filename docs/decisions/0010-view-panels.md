@@ -38,7 +38,7 @@ views (two-feature plots, start of S7), so the contract must not assume maps eit
   coordinates named like `spatial`, as scanpy and squidpy plot them.
 - **Legend-aware fitting:** fitting leaves the title row and, when the legend is open, 250 px on
   the right free (`fitBounds` insets). Opening or closing the legend refits a view the user has
-  not moved yet.
+  not moved yet. *Superseded by "Legend over the view" below (issue #5, 2026-12-04).*
 - **Refitting (B-m8):** a view may give a `fitKey` (what its data are, e.g. dataset and
   coordinate system). It refits when the key changes; more of the same data arriving (new
   bounds, same key) refits only a view the user has not moved. Without a key, every new
@@ -92,6 +92,29 @@ views (two-feature plots, start of S7), so the contract must not assume maps eit
   the grid (`gridCells(…, columns)`), also inside a linked group, so rows stay rows as views open
   and close; back to Auto when the last view closes. A dataset can be opened several times at
   once ("Open several times", copies titled (1), (2), …), within the 9 views.
+- **Legend over the view** (GitHub #5, 2026-12-04, owner): the 250 px kept free for an open
+  legend took about a third of each view's width with three columns. A legend now lies over its
+  view: the view's panels use the whole cell, the first fit ignores the legend, and opening or
+  folding it never refits or moves the data (the owner's choice: no rescaling on toggle). The
+  cost: an open legend covers data at the right of the view (fold it, or pan); the legend
+  catches the wheel and drags over it. A legend starts folded in a small cell (< 480 px), in a
+  view split into panels (it would cover the right-hand panels), and in a tile beside a focused
+  view. View types whose charts cannot be panned from under the legend keep the strip
+  (`legendBeside`: the plot view). A linked group's legend lies over its views below their
+  title rows (their buttons stay free), above the views (`.group-legend`).
+- **Focus** (GitHub #3, 2026-12-04, owner): every view has a Focus button (four corners); the
+  focused view takes the left 75 % of the canvas at full height, the others share the right
+  25 % (`focusCells`: one column up to 4 tiles, then two). Focus on another view switches;
+  Focus on the focused view, or *Unfocus* in the top bar, returns to the grid. Tiles beside it
+  are `minor`: legend folded, a split view shows its first panel only, with "1 of N panels" in
+  its title row. While a view is focused, *Columns* is disabled and views cannot be dragged
+  (the focus decides the places); a plot below a view goes with it. The focus ends when its
+  view closes or fewer than two views are left (it does not come back with the next view). It
+  is kept in this tab's session storage (a refresh keeps it, a new tab or browser does not:
+  owner). Offered when no view is linked (independent views, not plots below views) or all
+  views are members of the one linked group (`workspace.focusable`; a group and other views
+  never share the canvas, and one group opens at a time). Each view keeps its zoom when its
+  tile changes size (scaled with the tile), as before.
 
 ## Evidence
 - Unit tests:

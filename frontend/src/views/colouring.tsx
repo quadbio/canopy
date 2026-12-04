@@ -702,11 +702,12 @@ function useRoving() {
 export function ColourLegend({
   spec,
   output,
-  compact,
+  folded,
 }: {
   spec: ViewSpec<ColourParams>;
   output: ViewOutput;
   compact: boolean;
+  folded: boolean;
 }) {
   const update = useWorkspace((s) => s.updateParams);
   const roving = useRoving();
@@ -715,7 +716,7 @@ export function ColourLegend({
   const p = spec.params;
   const data = output.legend as ColourLegendData | undefined;
   if (!data) return null;
-  const collapsed = p.legendCollapsed ?? compact;
+  const collapsed = p.legendCollapsed ?? folded;
   const title = (
     <button
       className="legend-toggle"

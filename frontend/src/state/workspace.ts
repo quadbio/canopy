@@ -58,6 +58,12 @@ export interface Workspace {
   /** Columns of the grid of views (and of a linked group's views); null: as square as possible. */
   columns: number | null;
   setColumns: (n: number | null) => void;
+  /** The focused view (issue #3): it takes the left 75 % of the canvas, the others share the
+   * rest. Kept for this browser tab only (a refresh keeps it). Use `focusedOf` for the focus in
+   * effect: a focus that no longer fits the views is none. */
+  focus: string | null;
+  /** Focuses a view, or ends the focus (null). */
+  setFocus: (id: string | null) => void;
   /** Changes some parameters; in a group, all its views take the change, except the view
    * type's own keys, which change in this view only. */
   updateParams: (id: string, patch: Record<string, unknown>) => void;
@@ -100,6 +106,25 @@ export function tilesTaken(views: Pick<ViewSpec, 'id' | 'group' | 'params'>[]): 
   }
   return n;
 }
+
+/** The views that can be focused (issue #3): with no linked group, the independent views
+ * (not the plots below views); with one linked group filling the canvas, its members. None
+ * with fewer than two (a group and other views never share the canvas, and only one group
+ * opens at a time; a mix is refused here all the same). */
+export function focusable(views: Pick<ViewSpec, 'id' | 'group' | 'params'>[]): string[] {
+  const groups = new Set(views.map((v) => v.group ?? null));
+  if (groups.size !== 1) return [];
+  const ids = new Set(views.map((v) => v.id));
+  const out = views.filter((v) => v.group !== undefined || !(typeof v.params.follows === 'string' && ids.has(v.params.follows))).map((v) => v.id);
+  return out.length >= 2 ? out : [];
+}
+
+/** The focus in effect: the focused view while it can be focused, else null. */
+export function focusedOf(s: Pick<Workspace, 'views' | 'focus'>): string | null {
+  return s.focus !== null && focusable(s.views).includes(s.focus) ? s.focus : null;
+}
+
+const FOCUS_KEY = 'canopy-focus'; // in session storage: this tab only
 
 /** Columns offered for the grid of views. */
 export const MAX_COLUMNS = 6;
@@ -352,18 +377,23 @@ export const useWorkspace = create<Workspace>()(
           const kept = views.some((v) => v.id === s.selected);
           const next = left[0]?.id ?? views.at(-1)?.id ?? null;
           // an empty canvas starts again with Auto columns (the choice is shown with views)
-          return { views, selected: kept ? s.selected : next, ...(views.length ? {} : { columns: null }) };
+          // the focus ends with its view, or when fewer than two views are left (it would come
+          // back unasked with the next view opened)
+          const focus = s.focus !== null && focusable(views).includes(s.focus) ? s.focus : null;
+          return { views, selected: kept ? s.selected : next, focus, ...(views.length ? {} : { columns: null }) };
         }),
       removeGroup: (group) =>
         set((s) => {
           const ids = new Set(s.views.filter((v) => v.group === group).map((v) => v.id));
           const views = s.views.filter((v) => !ids.has(v.id) && !ids.has(v.params.follows as string));
           const kept = views.some((v) => v.id === s.selected);
-          return { views, selected: kept ? s.selected : (views.at(-1)?.id ?? null), ...(views.length ? {} : { columns: null }) };
+          return { views, selected: kept ? s.selected : (views.at(-1)?.id ?? null), focus: null, ...(views.length ? {} : { columns: null }) };
         }),
       moveView: (id, before) => set((s) => ({ views: movedViews(s.views, id, before) })),
       columns: null,
       setColumns: (n) => set({ columns: n === null ? null : Math.min(MAX_COLUMNS, Math.max(1, Math.round(n))) }),
+      focus: null,
+      setFocus: (id) => set((s) => ({ focus: id !== null && focusable(s.views).includes(id) ? id : null })),
       updateParams: (id, patch) => {
         const v = get().views.find((x) => x.id === id);
         if (v) get().setParams(id, { ...v.params, ...patch });
@@ -394,7 +424,7 @@ export const useWorkspace = create<Workspace>()(
       // (ticks stay: closing the views is the way to open the ticked datasets linked)
       // the dataset clicked in the browser stays: closing the views is often the way to open it
       // (review H3 B-L4)
-      reset: () => set({ views: [], selected: null, columns: null }),
+      reset: () => set({ views: [], selected: null, columns: null, focus: null }),
     }),
     {
       name: STORAGE_KEY,
@@ -423,10 +453,28 @@ export const useWorkspace = create<Workspace>()(
   ),
 );
 
-/** Restore the saved workspace; call once, after all view types are registered. */
+/** Restore the saved workspace; call once, after all view types are registered. The focus
+ * comes from this tab's session storage, and is written there when it changes. */
 export function restoreWorkspace(): void {
   try {
-    void useWorkspace.persist.rehydrate();
+    void Promise.resolve(useWorkspace.persist.rehydrate()).then(() => {
+      let saved: string | null = null;
+      try {
+        saved = sessionStorage.getItem(FOCUS_KEY);
+      } catch {
+        // no session storage: the focus is not kept
+      }
+      if (saved) useWorkspace.getState().setFocus(saved);
+      useWorkspace.subscribe((s, prev) => {
+        if (s.focus === prev.focus) return;
+        try {
+          if (s.focus === null) sessionStorage.removeItem(FOCUS_KEY);
+          else sessionStorage.setItem(FOCUS_KEY, s.focus);
+        } catch {
+          // ignore
+        }
+      });
+    });
   } catch {
     useWorkspace.getState().reset();
   }

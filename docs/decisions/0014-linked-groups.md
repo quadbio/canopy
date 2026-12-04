@@ -93,6 +93,21 @@ colours are used only when they agree across the datasets.
 - **Gear.** Every view (and a group) has a gear in its title row that shows its settings,
   unfolding the settings panel when it was folded away (clicking the title still works).
 
+## Focus on a member; the legend over the views (2026-12-04, issues #3 and #5, owner)
+- **The legend** lies over the group's views (no strip kept for it, ADR 0010), below their
+  title rows, and at the right of the focused member while one is focused.
+- **Focus on a member.** When all views are members of the one group, a member can be focused
+  (ADR 0010: left 75 %, the others beside it). Members of different tile sizes cannot share one
+  zoom and still show the same region, so each member's layout carries its tile's scale
+  relative to the focused tile (`FitLayout.scales`, `min(w/W, h/H)`, at most 1): fitted "at one
+  scale", a member's zoom is the shared zoom plus log2 of its scale (`fitLayout`, `atZoom`), and
+  a move is followed by the same distance in data rather than on screen (`linkedStates` with
+  scales), so every member of the same coordinates shows the region the moved one shows. When
+  the tiles change size after the user moved the group (focus, unfocus, a resized window), the
+  members are fitted again for their new tiles and follow the largest member of their
+  coordinates, its zoom kept and scaled with its tile. Without focus every scale is 1: nothing
+  changes. Unlocked members are resized each on its own.
+
 ## Evidence
 - `src/views/linked.test.ts`: shared settings and own keys, a group only on an empty canvas and
   nothing beside it, plots take no tile, restore (a group alone, 9 tiles), a group of one,

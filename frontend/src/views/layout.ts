@@ -6,6 +6,8 @@ export interface Cell {
   y: number;
   width: number;
   height: number;
+  /** A small tile beside a focused view (issue #3): legend folded, one panel only. */
+  minor?: boolean;
 }
 
 /** `columns`: a fixed number of columns (issue #1: rows stay rows as views open and close);
@@ -24,6 +26,26 @@ export function gridCells(n: number, width: number, height: number, gap = 1, col
   }));
 }
 
+// Focus (issue #3): the focused tile takes the left 75 % of the area at full height; the others
+// share the right 25 %, in one column up to STRIP_ONE_COLUMN tiles, then in two.
+export const FOCUS_SHARE = 0.75;
+export const STRIP_ONE_COLUMN = 4;
+
+/** `n` tiles with tile `main` focused (see FOCUS_SHARE); without a valid `main`, a plain grid.
+ * The tiles beside it are `minor`. */
+export function focusCells(n: number, main: number, width: number, height: number, gap = 1): Cell[] {
+  if (n < 2 || main < 0 || main >= n) return gridCells(n, width, height, gap);
+  const mainWidth = Math.round(width * FOCUS_SHARE);
+  const x0 = mainWidth + gap;
+  const strip = gridCells(n - 1, Math.max(width - x0, 1), height, gap, n - 1 <= STRIP_ONE_COLUMN ? 1 : 2);
+  let k = 0;
+  return Array.from({ length: n }, (_, i) => {
+    if (i === main) return { x: 0, y: 0, width: mainWidth, height: Math.round(height) };
+    const c = strip[k++];
+    return { ...c, x: c.x + x0, minor: true };
+  });
+}
+
 // The share of its view's tile a companion plot takes, at the bottom (owner, S7a demo).
 export const COMPANION_SHARE = 1 / 3;
 
@@ -37,13 +59,18 @@ export function viewCells(
   height: number,
   gap = 1,
   columns: number | null = null,
+  focus: string | null = null,
 ): Cell[] {
   const attached = ids.map((_, i) => {
     const f = follows[i];
     return f !== null && f !== ids[i] && ids.includes(f) && follows[ids.indexOf(f)] === null ? f : null;
   });
   const own = ids.filter((_, i) => attached[i] === null);
-  const tiles = gridCells(own.length, width, height, gap, columns);
+  // a focused view (issue #3): the columns do not apply
+  const tiles =
+    focus !== null && own.includes(focus)
+      ? focusCells(own.length, own.indexOf(focus), width, height, gap)
+      : gridCells(own.length, width, height, gap, columns);
   const tileOf = new Map(own.map((id, k) => [id, tiles[k]]));
   const out: Cell[] = [];
   ids.forEach((id, i) => {
@@ -109,8 +136,9 @@ export function resizeView(state: OrthoState, from: Pick<Cell, 'width' | 'height
 }
 
 /** Tiles with linked groups (S7b): a group takes one tile, its views a grid inside it, below
- * the group's title row (`top`) and left of its legend (`right[group]`, when open). Other views
- * as `viewCells`. Returns each view's cell (in the order of `views`) and each group's tile. */
+ * the group's title row (`top`) and left of `right[group]` pixels. Other views as `viewCells`.
+ * `focus`: a focused view, or a focused member of a group (issue #3). Returns each view's cell
+ * (in the order of `views`) and each group's tile. */
 export function tileCells(
   views: { id: string; follows: string | null; group?: string }[],
   width: number,
@@ -119,6 +147,7 @@ export function tileCells(
   top: number,
   right: Record<string, number> = {},
   columns: number | null = null,
+  focus: string | null = null,
 ): { cells: Cell[]; groups: Record<string, Cell> } {
   const firstOf = new Map<string, string>();
   for (const v of views) if (v.group && !firstOf.has(v.group)) firstOf.set(v.group, v.id);
@@ -131,6 +160,7 @@ export function tileCells(
     height,
     gap,
     columns,
+    focus,
   );
   const cellOf = new Map(units.map((v, i) => [v.id, unitCells[i]]));
   const groups: Record<string, Cell> = {};
@@ -143,8 +173,9 @@ export function tileCells(
     groups[g] = tile;
     const w = Math.max(tile.width - (right[g] ?? 0), 20);
     const h = Math.max(tile.height - top, 20);
-    gridCells(ids.length, w, h, 4, columns).forEach((r, k) =>
-      inner.set(ids[k], { x: tile.x + r.x, y: tile.y + top + r.y, width: r.width, height: r.height }),
+    const k = focus === null ? -1 : ids.indexOf(focus);
+    (k >= 0 ? focusCells(ids.length, k, w, h, 4) : gridCells(ids.length, w, h, 4, columns)).forEach((r, j) =>
+      inner.set(ids[j], { ...r, x: tile.x + r.x, y: tile.y + top + r.y }),
     );
   }
   return { cells: views.map((v) => (v.group ? inner.get(v.id)! : cellOf.get(v.id)!)), groups };

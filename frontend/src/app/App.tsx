@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AUTH_REQUIRED_EVENT } from '../api/client';
 import { catalog } from '../api/endpoints';
 import { metaQuery, useCatalogStatus } from '../api/queries';
-import { MAX_COLUMNS, useWorkspace, type ViewSpec } from '../state/workspace';
+import { focusedOf, MAX_COLUMNS, useWorkspace, type ViewSpec } from '../state/workspace';
 import { event } from '../telemetry/telemetry';
 import { FileBrowser, sharedDefaults } from '../ui/FileBrowser';
 import { CloseAll } from '../ui/CloseAll';
@@ -217,12 +217,17 @@ function ColumnsChoice() {
   const n = useWorkspace((s) => s.views.length);
   const columns = useWorkspace((s) => s.columns);
   const setColumns = useWorkspace((s) => s.setColumns);
+  const focused = useWorkspace((s) => focusedOf(s) !== null);
   // also with one view while a number is set, so it can always be set back
   if (n < 2 && columns === null) return null;
   return (
-    <label className="columns-choice" title="Columns of the grid of views; Auto: as square as possible">
+    <label
+      className="columns-choice"
+      title={focused ? 'Columns apply to the grid of views: Unfocus first' : 'Columns of the grid of views; Auto: as square as possible'}
+    >
       Columns
       <select
+        disabled={focused}
         value={columns ?? 'auto'}
         onChange={(e) => setColumns(e.target.value === 'auto' ? null : Number(e.target.value))}
         data-testid="columns-select"
@@ -235,6 +240,19 @@ function ColumnsChoice() {
         ))}
       </select>
     </label>
+  );
+}
+
+/** Back to the grid of views while one is focused (issue #3; the view's own Focus button does
+ * the same). */
+function UnfocusButton() {
+  const on = useWorkspace((s) => focusedOf(s) !== null);
+  const setFocus = useWorkspace((s) => s.setFocus);
+  if (!on) return null;
+  return (
+    <button className="ghost" onClick={() => setFocus(null)} title="Back to the grid of views" data-testid="unfocus">
+      Unfocus
+    </button>
   );
 }
 
@@ -280,6 +298,7 @@ export function App() {
           Settings
         </button>
         <CatalogStatus />
+        <UnfocusButton />
         <ColumnsChoice />
         <ResetWorkspace />
         <button className="ghost" onClick={cycleTheme} title="Theme: system, light or dark">

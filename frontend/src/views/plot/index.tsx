@@ -664,4 +664,6 @@ registerView<PlotParams>({
   useView: usePlotView,
   Panel: PlotPanel,
   Legend: ColourLegend as never,
+  // the charts cannot be panned from under an open legend (issue #5)
+  legendBeside: true,
 });

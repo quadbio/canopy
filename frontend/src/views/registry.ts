@@ -131,8 +131,13 @@ export interface ViewType<P = Record<string, unknown>> {
   normalise: (raw: unknown) => P | null;
   useView: (spec: ViewSpec<P>) => ViewOutput;
   Panel: ComponentType<{ spec: ViewSpec<P> }>;
-  /** `compact`: the cell is small, so the legend starts folded unless the user unfolded it. */
-  Legend?: ComponentType<{ spec: ViewSpec<P>; output: ViewOutput; compact: boolean }>;
+  /** An overlay over the view (issue #5: opening or folding it never moves the data). `compact`:
+   * the cell is small (a narrower legend); `folded`: the legend starts folded unless the user
+   * unfolded it (a small cell, several panels or linked views, a tile beside a focused view). */
+  Legend?: ComponentType<{ spec: ViewSpec<P>; output: ViewOutput; compact: boolean; folded: boolean }>;
+  /** The open legend keeps a strip of its own at the right instead of lying over the view (a
+   * chart that cannot be panned from under it, such as the plot view). */
+  legendBeside?: boolean;
 }
 
 const registry = new Map<string, ViewType<never>>();

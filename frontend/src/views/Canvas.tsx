@@ -4,14 +4,20 @@
 // hook, run in an invisible <ViewRunner>; layers are drawn only in their own panel
 // (`layerFilter`, by layer id prefix).
 //
-// Each view fits itself to its data, and refits when its cell changes size (or its legend opens
-// or closes) until the user pans or zooms it; from then on pan and zoom are the user's, kept
-// (scaled with the cell) when other views open or close. "Fit" refits on demand. The panels of a
-// view pan and zoom together (`link`); fitted together they share one zoom, so sizes compare.
+// Each view fits itself to its data, and refits when its cell changes size until the user pans
+// or zooms it; from then on pan and zoom are the user's, kept (scaled with the cell) when other
+// views open or close. "Fit" refits on demand. The panels of a view pan and zoom together
+// (`link`); fitted together they share one zoom, so sizes compare. A legend lies over its view:
+// opening or folding it never moves the data (issue #5; plots keep a strip for it).
 //
 // A linked group (S7b) takes one tile: its views form a grid inside it under one title row,
 // with one legend (their legends merged). They are fitted together at one scale and pan and
 // zoom together, as the panels of one view.
+//
+// Focus (issue #3): one view (or one member of the linked group) takes the left 75 % of the
+// canvas, the others share the right 25 % as small tiles (legend folded, first panel only). In
+// a group, each member is fitted at the shared scale times its tile's size relative to the
+// focused one, so all show the same region.
 
 import { type Layer, OrthographicView, type PickingInfo } from '@deck.gl/core';
 import { PathLayer } from '@deck.gl/layers';
@@ -19,7 +25,7 @@ import DeckGL from '@deck.gl/react';
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 
-import { movable, placeOf, useWorkspace, type ViewSpec } from '../state/workspace';
+import { focusable, focusedOf, movable, placeOf, useWorkspace, type ViewSpec } from '../state/workspace';
 import { deckErrorFields, event, reportEnvironment } from '../telemetry/telemetry';
 import { Conversion } from '../ui/Conversion';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
@@ -36,7 +42,8 @@ import { type Polygon, useSelection } from './selection';
 
 const TITLE_ROW = 30; // px kept free for the view's title when fitting
 const PANEL_TITLE = 18; // px kept free at the top of each panel for its title
-const LEGEND_SPACE = 250; // px kept free at the right for an open legend
+const LEGEND_SPACE = 250; // px kept free at the right for an open legend (plots only)
+const GROUP_LEGEND_TOP = 2 * TITLE_ROW + 4; // a group's legend: below its views' title rows
 const COMPACT_WIDTH = 480; // cells narrower than this start with the legend folded
 const ZOOM_LIMITS = { minZoom: -20, maxZoom: 40 };
 
@@ -62,12 +69,28 @@ function withMargins(base: Insets, m: Insets | undefined): Insets {
   };
 }
 
-function layoutOf(spec: ViewSpec, cell: Cell, out: ViewOutput | undefined): Layout {
-  const panels = panelsOf(out);
-  const compact = cell.width < COMPACT_WIDTH;
-  // a view of a linked group has no legend of its own (the group's is beside them)
-  const legendOpen = !spec.group && !!out?.legend && !((spec.params.legendCollapsed as boolean | undefined) ?? compact);
-  const right = legendOpen ? LEGEND_SPACE : 0;
+/** A small cell: a narrower legend. */
+const isCompact = (cell: Cell) => cell.width < COMPACT_WIDTH || !!cell.minor;
+
+/** The legend starts folded (until the user unfolds it): in a small cell, or over several
+ * panels, which it would cover (issue #5). */
+const foldsLegend = (cell: Cell, panels: number) => isCompact(cell) || panels > 1;
+
+/** Pixels kept free at the right of a view for its open legend: only for view types whose
+ * legend stays beside them (plots); other legends lie over the view (issue #5). A view of a
+ * linked group has no legend of its own. */
+function legendStrip(spec: ViewSpec, cell: Cell, out: ViewOutput | undefined): number {
+  if (spec.group || !out?.legend || !viewType(spec.type)?.legendBeside) return 0;
+  const folded = (spec.params.legendCollapsed as boolean | undefined) ?? foldsLegend(cell, panelsOf(out).length);
+  return folded ? 0 : LEGEND_SPACE;
+}
+
+/** `scale`: the cell's size relative to the focused member of a linked group (FitLayout.scales). */
+function layoutOf(spec: ViewSpec, cell: Cell, out: ViewOutput | undefined, scale = 1): Layout {
+  const all = panelsOf(out);
+  // a small tile beside a focused view shows its first panel only (issue #3)
+  const panels = cell.minor && all.length > 1 ? all.slice(0, 1) : all;
+  const right = legendStrip(spec, cell, out);
   const many = panels.length > 1;
   return {
     cell,
@@ -84,7 +107,20 @@ function layoutOf(spec: ViewSpec, cell: Cell, out: ViewOutput | undefined): Layo
     bounds: panels.map((p) => p.bounds),
     titles: panels.map((p) => p.title),
     fitKey: out?.fitKey,
+    scales: panels.map(() => scale),
   };
+}
+
+/** The tile scales of layouts' panels by panel key (for linkedStates). */
+function scalesOf(...ls: Layout[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const l of ls) l.keys.forEach((k, j) => (out[k] = l.scales?.[j] ?? 1));
+  return out;
+}
+
+/** A member's tile scale: its size relative to the focused member's tile, at most 1. */
+function tileScale(cell: Cell, focused: Cell): number {
+  return Math.min(1, cell.width / Math.max(focused.width, 1), cell.height / Math.max(focused.height, 1));
 }
 
 /** The layouts of a linked group's views as one: their panels linked (pan and zoom), and fitted
@@ -98,6 +134,7 @@ function combined(ls: Layout[]): Layout {
     rects: ls.flatMap((l) => l.rects),
     bounds: ls.flatMap((l) => l.bounds),
     titles: ls.flatMap((l) => l.titles),
+    scales: ls.flatMap((l) => l.scales ?? l.keys.map(() => 1)),
     link: 'pan+zoom',
     sameScale: true,
     sameCoordinates: false,
@@ -213,10 +250,11 @@ const ViewCell = memo(function ViewCell({
   useEffect(() => {
     if (output?.notice) setNotice(output.notice);
   }, [output?.notice]);
-  const compact = cell.width < COMPACT_WIDTH;
+  const compact = isCompact(cell);
+  const nPanels = panelsOf(output).length;
   return (
     <div
-      className={`view-cell${selected ? ' selected' : ''}${spec.group ? ' member' : ''}`}
+      className={`view-cell${selected ? ' selected' : ''}${spec.group ? ' member' : ''}${cell.minor ? ' minor' : ''}`}
       style={{ left: cell.x, top: cell.y, width: cell.width, height: cell.height }}
       data-testid="view-cell"
       data-status={output?.status ?? 'loading'}
@@ -252,10 +290,7 @@ const ViewCell = memo(function ViewCell({
         <div
           className="view-content"
           data-testid="view-content"
-          style={{
-            top: TITLE_ROW,
-            right: !!output.legend && !((spec.params.legendCollapsed as boolean | undefined) ?? compact) ? LEGEND_SPACE : 0,
-          }}
+          style={{ top: TITLE_ROW, right: legendStrip(spec, cell, output) }}
         >
           {output.content}
         </div>
@@ -268,6 +303,15 @@ const ViewCell = memo(function ViewCell({
         {output?.caption && (
           <span className="view-caption" data-testid="view-caption">
             {output.caption}
+          </span>
+        )}
+        {cell.minor && nPanels > 1 && (
+          <span
+            className="view-caption"
+            data-testid="panels-hidden"
+            title={`Split into ${nPanels} panels; the first is shown while another view is focused`}
+          >
+            1 of {nPanels} panels
           </span>
         )}
         {output?.status === 'loading' && <span className="spinner" aria-label="Loading" />}
@@ -292,6 +336,7 @@ const ViewCell = memo(function ViewCell({
               <LassoIcon />
             </button>
           )}
+          <FocusButton id={spec.id} />
           {!spec.group && <SettingsButton id={spec.id} label={spec.type === 'plot' ? 'Plot settings' : 'View settings'} />}
           {!spec.group && (
             <button className="icon-button" onClick={() => onFit(spec.id)} aria-label="Fit to data" title="Fit to data">
@@ -341,7 +386,7 @@ const ViewCell = memo(function ViewCell({
       {t?.Legend && output?.status === 'ready' && !spec.group && (
         <div className={`view-legend${compact ? ' compact' : ''}`}>
           <ErrorBoundary scope="view" fallback={() => null}>
-            <t.Legend spec={spec} output={output} compact={compact} />
+            <t.Legend spec={spec} output={output} compact={compact} folded={foldsLegend(cell, nPanels)} />
           </ErrorBoundary>
         </div>
       )}
@@ -371,7 +416,8 @@ const DRAG_START_PX = 4;
 function MoveGrip({ id }: { id: string }) {
   const setDrag = useMoveDrag((s) => s.set);
   const moveView = useWorkspace((s) => s.moveView);
-  const many = useWorkspace((s) => movable(s.views, id).length > 1);
+  // not while a view is focused: the focus decides the places (issue #3)
+  const many = useWorkspace((s) => movable(s.views, id).length > 1 && focusedOf(s) === null);
   const press = useRef<{ x: number; y: number } | null>(null);
   if (!many) return null;
   const end = () => {
@@ -507,6 +553,39 @@ function SettingsButton({ id, label }: { id: string; label: string }) {
   );
 }
 
+function FocusIcon({ on }: { on: boolean }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {on ? (
+        <path d="M6 2v4H2M10 2v4h4M14 10h-4v4M2 10h4v4" />
+      ) : (
+        <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" />
+      )}
+    </svg>
+  );
+}
+
+/** Focus (issue #3): this view large at the left, the others beside it; again (or Unfocus in
+ * the top bar) back to the grid. Shown where views can be focused (`focusable`). */
+function FocusButton({ id }: { id: string }) {
+  const can = useWorkspace((s) => focusable(s.views).includes(id));
+  const on = useWorkspace((s) => focusedOf(s) === id);
+  const setFocus = useWorkspace((s) => s.setFocus);
+  if (!can) return null;
+  return (
+    <button
+      className={`icon-button${on ? ' on' : ''}`}
+      onClick={() => setFocus(on ? null : id)}
+      aria-pressed={on}
+      aria-label="Focus this view"
+      title={on ? 'Back to the grid of views' : 'Focus: show this view large, the others beside it'}
+      data-testid="view-focus"
+    >
+      <FocusIcon on={on} />
+    </button>
+  );
+}
+
 function LockIcon({ open }: { open: boolean }) {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -620,7 +699,9 @@ function LassoOverlay({
 }
 
 /** A linked group's tile: its title row (fit, close) and its legend; its views are drawn in
- * the cells below. */
+ * the cells below. The legend lies over the views below their title rows (their buttons stay
+ * free), at the right of the focused view while one is (`legendRight`: pixels from the tile's
+ * right edge to that view's; issue #3), above the views. */
 const GroupTile = memo(function GroupTile({
   group,
   first,
@@ -629,6 +710,7 @@ const GroupTile = memo(function GroupTile({
   legend,
   selected,
   onFit,
+  legendRight,
 }: {
   group: string;
   first: ViewSpec;
@@ -637,6 +719,7 @@ const GroupTile = memo(function GroupTile({
   legend: ColourLegendData | undefined;
   selected: boolean;
   onFit: (unit: string) => void;
+  legendRight: number;
 }) {
   const select = useWorkspace((s) => s.select);
   const removeGroup = useWorkspace((s) => s.removeGroup);
@@ -690,9 +773,16 @@ const GroupTile = memo(function GroupTile({
         </span>
       </div>
       {t?.Legend && legend && (
-        <div className={`view-legend${compact ? ' compact' : ''}`}>
+        <div
+          className={`view-legend group-legend${compact ? ' compact' : ''}`}
+          style={{
+            top: GROUP_LEGEND_TOP,
+            right: `calc(var(--space-2) + ${legendRight}px)`,
+            maxHeight: `calc(100% - ${GROUP_LEGEND_TOP}px - var(--space-2))`,
+          }}
+        >
           <ErrorBoundary scope="view" fallback={() => null}>
-            <t.Legend spec={first} output={output} compact={compact} />
+            <t.Legend spec={first} output={output} compact={compact} folded={compact} />
           </ErrorBoundary>
         </div>
       )}
@@ -808,6 +898,7 @@ function overlaysFor(out: ViewOutput | undefined, l: Layout | null, states: Reco
 export function Canvas() {
   const views = useWorkspace((s) => s.views);
   const columns = useWorkspace((s) => s.columns);
+  const focus = useWorkspace(focusedOf);
   const selected = useWorkspace((s) => s.selected);
   const select = useWorkspace((s) => s.select);
   const outputs = useViewOutputs((s) => s.outputs);
@@ -839,43 +930,32 @@ export function Canvas() {
   // a plot belonging to a view shares that view's tile (the bottom third); a linked group's
   // views share one tile
   const followKey = views.map((v) => `${v.id}>${typeof v.params.follows === 'string' ? v.params.follows : ''}>${v.group ?? ''}`).join(',');
-  const legendOpenKey = Object.keys(groupLegends)
-    .map((g) => `${g}:${groupLegends[g] && !(firstOfGroup[g]?.params.legendCollapsed as boolean | undefined) ? 1 : 0}`)
-    .join(',');
-  const tiles = useMemo(() => {
-    const right = Object.fromEntries(legendOpenKey ? legendOpenKey.split(',').map((x) => [x.split(':')[0], x.endsWith(':1') ? LEGEND_SPACE : 0]) : []);
-    const first = tileCells(
-      views.map((v) => ({ id: v.id, follows: typeof v.params.follows === 'string' ? v.params.follows : null, group: v.group })),
-      size.width,
-      size.height,
-      2,
-      TITLE_ROW,
-      right,
-      columns,
-    );
-    // a narrow group tile starts with its legend folded (as a view's)
-    for (const g of Object.keys(first.groups)) {
-      if (right[g] && first.groups[g].width < COMPACT_WIDTH && firstOfGroup[g]?.params.legendCollapsed === undefined) right[g] = 0;
-    }
-    return tileCells(
-      views.map((v) => ({ id: v.id, follows: typeof v.params.follows === 'string' ? v.params.follows : null, group: v.group })),
-      size.width,
-      size.height,
-      2,
-      TITLE_ROW,
-      right,
-      columns,
-    );
-  }, [followKey, size, legendOpenKey, columns]); // eslint-disable-line react-hooks/exhaustive-deps
+  // (a group's legend lies over its views, as a view's: no room is kept for it, issue #5)
+  const tiles = useMemo(
+    () =>
+      tileCells(
+        views.map((v) => ({ id: v.id, follows: typeof v.params.follows === 'string' ? v.params.follows : null, group: v.group })),
+        size.width,
+        size.height,
+        2,
+        TITLE_ROW,
+        {},
+        columns,
+        focus,
+      ),
+    [followKey, size, columns, focus], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const cells = tiles.cells;
   const [viewStates, setViewStates] = useState<Record<string, OrthoState>>({});
   const [lassoing, setLassoing] = useState<string | null>(null);
   const selections = useSelection((s) => s.selections);
   const setSelection = useSelection((s) => s.set);
-  const layouts = useMemo(
-    () => views.map((v, i) => (cells[i] ? layoutOf(v, cells[i], outputs[v.id]) : null)),
-    [views, cells, outputs],
-  );
+  const layouts = useMemo(() => {
+    // a focused member of a linked group: the members' tile scales relative to its tile
+    const fi = focus === null ? -1 : views.findIndex((v) => v.id === focus);
+    const big = fi >= 0 && views[fi].group ? cells[fi] : undefined;
+    return views.map((v, i) => (cells[i] ? layoutOf(v, cells[i], outputs[v.id], big && v.group ? tileScale(cells[i], big) : 1) : null));
+  }, [views, cells, outputs, focus]);
   // Per panel: the bounds it was last fitted to, its fitted view state (linked panels follow
   // relative to it), and the rectangle and insets its view state belongs to.
   const fitted = useRef<Record<string, Bounds>>({});
@@ -1000,13 +1080,14 @@ export function Canvas() {
               alone.push(l);
               continue;
             }
-            const zoom = fits.current[peer.keys[0]].zoom;
+            // the peers' shared zoom (of a tile at scale 1; issue #3)
+            const zoom = fits.current[peer.keys[0]].zoom - Math.log2(peer.scales?.[0] ?? 1);
             // the target is worked out again at the peers' zoom: insets shift it by zoom
             // (review H3 B-L2)
             const mine = atZoom(l, zoom);
             Object.assign(fits.current, mine);
             const ref = peer.keys[0];
-            const joined = linkedStates('pan+zoom', ref, viewStates[ref], mine, fits.current);
+            const joined = linkedStates('pan+zoom', ref, viewStates[ref], mine, fits.current, scalesOf(peer, l));
             for (const k of Object.keys(mine)) updates[k] = joined[k];
           }
           const together = fitGroup(alone.filter((l) => !l.free));
@@ -1021,6 +1102,26 @@ export function Canvas() {
               fittedKey.current[key] = l.fitKey;
             }
           });
+        }
+      }
+      if (user && members.length > 1 && !needs.size && resized.length) {
+        // the group's tiles changed size (focus, a resized window) after the user moved it: the
+        // views are fitted again for their new tiles, and the views of each coordinates follow
+        // the largest of them (its zoom kept, scaled with its tile), so all show the region it
+        // shows (issue #3); views of an unlocked group are resized each on its own (below)
+        const locked = members.filter((m) => !m.free);
+        Object.assign(fits.current, fitGroup(locked));
+        const classes = new Map<string, Layout[]>();
+        for (const m of locked) classes.set(m.scaleKey, [...(classes.get(m.scaleKey) ?? []), m]);
+        for (const ls of classes.values()) {
+          const area = (m: Layout) => m.rects[0].width * m.rects[0].height;
+          const ref = ls.reduce((a, b) => (area(b) > area(a) ? b : a));
+          const k = ref.keys[0];
+          const prev = placed.current[k];
+          if (!viewStates[k] || !prev || !fits.current[k]) continue;
+          const c = combined(ls);
+          const mine = Object.fromEntries(c.keys.filter((x) => viewStates[x]).map((x) => [x, viewStates[x]]));
+          Object.assign(updates, linkedStates('pan+zoom', k, resizeView(viewStates[k], prev.rect, ref.rects[0]), mine, fits.current, scalesOf(c)));
         }
       }
       for (const { key, rect } of resized) {
@@ -1371,7 +1472,7 @@ export function Canvas() {
             setViewStates((s) => {
               if (!l || l.keys.length < 2) return { ...s, [viewId]: { target, zoom } };
               const mine = Object.fromEntries(l.keys.filter((k) => s[k]).map((k) => [k, s[k]]));
-              return { ...s, ...linkedStates(l.link, viewId, { target, zoom }, mine, fits.current) };
+              return { ...s, ...linkedStates(l.link, viewId, { target, zoom }, mine, fits.current, scalesOf(l)) };
             });
           }}
           onInteractionStateChange={(s) => {
@@ -1441,6 +1542,11 @@ export function Canvas() {
           legend={groupLegends[g]}
           selected={views.some((v) => v.group === g && v.id === selected)}
           onFit={fit}
+          legendRight={(() => {
+            const i = focus === null ? -1 : views.findIndex((v) => v.id === focus && v.group === g);
+            const c = i >= 0 ? cells[i] : undefined;
+            return c ? Math.max(0, Math.round(tile.x + tile.width - (c.x + c.width))) : 0;
+          })()}
         />
       ))}
       {views.map((v, i) =>

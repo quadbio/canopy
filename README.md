@@ -31,7 +31,8 @@ data (October 2026) and reviewed in two full cold reviews and ten fix batches. N
   plot.
 - **Arranging views.** Up to 9 views; a dataset can be opened several times at once; views are
   moved by dragging their grip (⠿) onto another view (or Alt+arrow keys), and *Columns* fixes
-  the grid, e.g. one dataset per row.
+  the grid, e.g. one dataset per row. *Focus* shows one view (or one linked dataset) large at
+  the left, the others small beside it; legends lie over their views and never move the data.
 - **Linked views.** Up to 24 datasets side by side as one tile: shared settings, one legend with
   conflict-checked colours, NA where a dataset lacks a column, and zoom and pan together (or
   each on its own with the lock).

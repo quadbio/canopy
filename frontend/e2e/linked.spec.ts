@@ -73,7 +73,8 @@ test('two datasets opened linked share settings, legend, zoom; the embedding sta
   const z = async (k: number) => Number(await cells.nth(k).getAttribute('data-zoom'));
   const [a0, b0] = [await z(0), await z(1)];
   const box = (await cells.nth(1).boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // left of centre: the group's legend lies over the right of this view (issue #5)
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height / 2);
   await page.mouse.wheel(0, -400);
   await expect.poll(() => z(1)).toBeGreaterThan(b0 + 0.5);
   await expect.poll(async () => (await z(0)) - a0).toBeCloseTo((await z(1)) - b0, 1);
